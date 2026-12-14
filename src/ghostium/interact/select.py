@@ -97,12 +97,16 @@ _FIND = r"""(el, args) => {
   let options = [];
   for (const root of owned) options.push(...root.querySelectorAll(ROLE_SEL));
   if (!options.length) options = all.filter(n => n.matches(ROLE_SEL));
-  options = options.filter(n => !el.contains(n) && visible(n));
+  // Menus are often rendered *inside* the trigger (react-select). Only nodes that
+  // already existed before we opened it (the displayed value, the arrow) are excluded.
+  const pre = window.__ghostiumPre;
+  const fresh = n => !(el.contains(n) && pre && pre.has(n));
+  options = options.filter(n => fresh(n) && visible(n));
   let usedFallback = false;
   if (!options.length) {
-    // no ARIA: visible leaf-ish elements outside the trigger whose own text matches
+    // no ARIA: visible leaf-ish elements that appeared on opening (or live outside the trigger) and match
     usedFallback = true;
-    options = all.filter(n => !el.contains(n) && n !== el && visible(n) && n.children.length <= 2 && norm(n.textContent) && norm(n.textContent).length < 200)
+    options = all.filter(n => n !== el && fresh(n) && (pre || !el.contains(n)) && visible(n) && n.children.length <= 2 && norm(n.textContent) && norm(n.textContent).length < 200)
                  .filter(n => norm(n.textContent).includes(want));
   }
   const labels = options.map(n => norm(n.getAttribute('aria-label') || n.textContent));
@@ -129,14 +133,22 @@ _FIND = r"""(el, args) => {
     found,
     optionCount: options.length,
     container: container ? {rect: rectOf(container), scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight} : null,
-    editable: el.matches('input,textarea,[contenteditable=""],[contenteditable=true]') || !!el.querySelector('input:not([type=hidden])'),
+    // read-only / inputmode=none inputs (non-searchable react-select) take no typing: click + scroll only
+    editable: [el, ...el.querySelectorAll('input:not([type=hidden]),textarea,[contenteditable=""],[contenteditable=true]')]
+      .some(n => n.matches('input:not([type=hidden]),textarea,[contenteditable=""],[contenteditable=true]') && !n.readOnly && !n.disabled
+                 && n.getAttribute('inputmode') !== 'none' && n.getAttribute('aria-readonly') !== 'true'),
   };
 }"""
+
+_MARK_PRE = "el => { window.__ghostiumPre = new WeakSet([el, ...el.querySelectorAll('*')]); }"
 
 _VERIFY = r"""(el, want) => {
   const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const w = norm(want);
-  const texts = [el.innerText, el.value, ...[...el.querySelectorAll('input')].map(i => i.value)];
+  // the trigger's own text, without an (inline) menu that may still be open
+  const c = el.cloneNode(true);
+  c.querySelectorAll('[role=listbox],[role=menu],[role=option]').forEach(n => n.remove());
+  const texts = [c.textContent, el.value, ...[...el.querySelectorAll('input')].map(i => i.value)];
   const own = el.getAttribute('aria-activedescendant');
   return texts.some(t => norm(t).includes(w)) || (own && norm((document.getElementById(own) || {}).textContent).includes(w));
 }"""
@@ -191,9 +203,10 @@ async def _select_native(human: Human, locator, info: dict, option: str, exact: 
 # --------------------------------------------------------------------- custom
 async def _select_custom(human: Human, locator, option: str, exact: bool, timeout: float, max_scrolls: int) -> str:
     loop = asyncio.get_running_loop()
+    await locator.evaluate(_MARK_PRE)
     await human.click(locator)
     deadline = loop.time() + timeout
-    typed = False
+    typed = exhausted = waited_empty = False
     scrolls = 0
     last_scroll_top = None
     direction = 1
@@ -215,27 +228,36 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
                 return found["text"]
             raise SelectError(f"clicked {found['text']!r} but the widget did not reflect the selection")
 
-        if state["editable"] and not typed:
-            # searchable/async combobox: type to filter, then wait for results
-            await human.type(None, option)
-            typed = True
-            await human.pause(0.5, 1.0)
-            continue
-
+        # Prefer looking + scrolling; typing filters are unreliable (fuzzy matches, wrong
+        # first hit). Type only when the list is empty (async search) or fully scrolled.
         container = state["container"]
-        if container and scrolls < max_scrolls:
+        if container and scrolls < max_scrolls and not exhausted:
             # virtualized or long list: scroll through it (reverse once at the end)
             if last_scroll_top is not None and abs(container["scrollTop"] - last_scroll_top) < 1:
                 if direction == -1:
-                    break
+                    exhausted = True
+                    continue
                 direction = -1
             last_scroll_top = container["scrollTop"]
             await human.scroll_at(container["rect"], direction * container["clientHeight"] * human.rng.uniform(0.6, 0.9))
             scrolls += 1
             continue
 
+        if state["optionCount"] == 0 and not waited_empty and loop.time() + 1 < deadline:
+            waited_empty = True  # popup still opening / results still loading
+            await asyncio.sleep(0.6)
+            continue
+
+        if state["editable"] and not typed:
+            # searchable/async combobox: type to filter, then click the exact match (never blind Enter)
+            await human.type(None, option)
+            typed = True
+            exhausted, last_scroll_top, direction, scrolls = False, None, 1, 0
+            await human.pause(0.5, 1.0)
+            continue
+
         if state["optionCount"] == 0 and loop.time() + 1 < deadline:
-            continue  # popup still opening / results still loading
+            continue
         break
 
     raise SelectError(f"option {option!r} not found in dropdown")

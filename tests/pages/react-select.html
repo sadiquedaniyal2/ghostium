@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>react-select date of birth</title>
+<style>body{font:14px sans-serif;background:#313338;color:#ddd;margin:40px} .row{display:flex;gap:8px;width:420px} .row>div{flex:1}</style>
+</head><body>
+<h3>Date of birth</h3>
+<div class="row"><div id="month"></div><div id="day"></div><div id="year"></div></div>
+<p>Chosen: <span id="out"></span></p>
+<!-- the real react-select library (same widget family as many signup date pickers) -->
+<script type="module">
+import React from "https://esm.sh/react@18.3.1";
+import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
+import Select from "https://esm.sh/react-select@5.8.0?deps=react@18.3.1,react-dom@18.3.1";
+
+const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const opts = (xs) => xs.map(x => ({ value: String(x), label: String(x) }));
+const chosen = {};
+const show = () => document.getElementById("out").textContent = JSON.stringify(chosen);
+// month/year: no typing allowed (isSearchable false), like many signup date pickers
+const mount = (id, placeholder, options, isSearchable = false) => createRoot(document.getElementById(id)).render(
+  React.createElement(Select, {
+    options, placeholder, isSearchable, inputId: id + "-input", classNamePrefix: "rs", menuPlacement: "auto",
+    onChange: (o) => { chosen[id] = o.label; show(); },
+  }));
+mount("month", "Month", opts(months));
+mount("day", "Day", opts(Array.from({ length: 31 }, (_, i) => i + 1)), true);
+mount("year", "Year", opts(Array.from({ length: 2026 - 1900 + 1 }, (_, i) => 2026 - i)));
+window.__ready = true;
+</script>
+</body></html>

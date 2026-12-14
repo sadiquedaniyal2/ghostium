@@ -67,6 +67,18 @@ async def test_shadow_dom_dropdown(server):
         assert await page.locator("#shadow button").text_content() == "Medium"
 
 
+async def test_real_react_select_date_picker(server):
+    """Real react-select (needs internet): menu rendered inside the trigger, typing disabled on month/year."""
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=False) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/react-select.html")
+        await page.wait_for_function("() => document.querySelector('.rs__control')", timeout=30000)
+        assert await page.human.select("#month", "March", exact=True) == "March"
+        assert await page.human.select("#day", "17", exact=True) == "17"
+        assert await page.human.select("#year", "1994", exact=True) == "1994"  # 127 options: scrolls the menu
+        assert await page.text_content("#out") == '{"month":"March","day":"17","year":"1994"}'
+
+
 @pytest.mark.parametrize("widget", ["recaptcha", "hcaptcha"])
 async def test_real_captcha_checkbox_detected_and_clicked(server, widget):
     """Real widgets (official test keys, needs internet): must-do checkbox is detected and ticked."""
