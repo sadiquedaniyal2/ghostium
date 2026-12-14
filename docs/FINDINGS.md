@@ -79,3 +79,20 @@ a common real resolution and the matching scaling (e.g. 1536x864 at 1.25), a
 taskbar or menu-bar work area, and a window that fits inside it. The flag takes
 physical pixels; window size and position are in CSS pixels. The screen is
 stable per profile. Headed mode is still preferred.
+
+## F-006: the WebRTC launch flag is ignored, so WebRTC leaks the real IP through a proxy
+
+A local audit ran Chrome through two authenticated HTTP proxies. Everything
+went through the proxy: page and background traffic, DNS (CONNECT by hostname),
+and the rotation to a new proxy. WebRTC did not. STUN still returned
+`srflx` candidates with the machine's real public IPv4 and IPv6, even though
+Chrome was started with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+Current Chrome ignores that switch.
+
+Fix: before launch, when a proxy is set, Ghostium writes the policy into the
+profile's `Default/Preferences`: `webrtc.ip_handling_policy =
+disable_non_proxied_udp` and `multiple_routes_enabled = false`. This is the same
+setting that Chrome's own settings and the WebRTC-control extensions write. In
+the re-run audit WebRTC gave no candidates at all. A site sees this as WebRTC
+offering no direct route, which is what any privacy-conscious or corporate
+Chrome looks like. It does not reveal an address that differs from the proxy.

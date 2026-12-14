@@ -145,3 +145,17 @@ async def test_type_click_scroll_are_trusted(server):
         assert events and all(e["trusted"] for e in events)
         assert any(e["type"] == "wheel" for e in events)
         assert any(e["code"] == "KeyH" for e in events if e["type"] == "keydown")
+
+
+def test_chrome_prefs_merge_keeps_existing(tmp_path):
+    import json
+
+    from ghostium.browser import set_chrome_prefs
+
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.parent.mkdir()
+    prefs.write_text(json.dumps({"webrtc": {"other": 1}, "profile": {"name": "x"}}))
+    set_chrome_prefs(tmp_path, {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}})
+    got = json.loads(prefs.read_text())
+    assert got["webrtc"] == {"other": 1, "ip_handling_policy": "disable_non_proxied_udp"}
+    assert got["profile"] == {"name": "x"}

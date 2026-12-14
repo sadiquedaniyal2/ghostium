@@ -35,6 +35,25 @@ HEADLESS_SCREENS = [
 ]
 
 
+def set_chrome_prefs(user_data_dir: str | Path, prefs: dict) -> None:
+    """Merge ``prefs`` into the profile's Preferences file before Chrome starts."""
+    import json
+
+    path = Path(user_data_dir) / "Default" / "Preferences"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        cur = {}
+
+    def merge(a: dict, b: dict) -> dict:
+        for k, v in b.items():
+            a[k] = merge(a.get(k, {}) if isinstance(a.get(k), dict) else {}, v) if isinstance(v, dict) else v
+        return a
+
+    path.write_text(json.dumps(merge(cur, prefs)), encoding="utf-8")
+
+
 def find_brave() -> str:
     import os
     import shutil
@@ -335,11 +354,14 @@ class Ghostium:
                 self._profile.geo = self.geo.to_dict()
                 self._profile.save()
 
-        args = [
-            # keep WebRTC on the proxy path: no direct UDP that would reveal the real IP
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            *self.extra_args,
-        ]
+        if self._forwarder is not None:
+            # WebRTC must not send UDP around the proxy: STUN would reveal the real IPv4/IPv6.
+            # (The --force-webrtc-ip-handling-policy switch is ignored by current Chrome; the
+            # profile preference is what the browser itself honours.)
+            set_chrome_prefs(user_data_dir, {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp",
+                                                        "multiple_routes_enabled": False,
+                                                        "nonproxied_udp_enabled": False}})
+        args = [*self.extra_args]
         launch: dict[str, Any] = {
             "user_data_dir": user_data_dir,
             "headless": self.headless,
