@@ -159,3 +159,28 @@ def test_chrome_prefs_merge_keeps_existing(tmp_path):
     got = json.loads(prefs.read_text())
     assert got["webrtc"] == {"other": 1, "ip_handling_policy": "disable_non_proxied_udp"}
     assert got["profile"] == {"name": "x"}
+
+
+async def test_locale_reaches_workers_and_geolocation_not_pregranted(server):
+    """F-007: page, worker and permission state all agree, like a real browser."""
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=False,
+                        locale="de-DE", timezone="America/New_York") as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/widgets.html")
+        v = await page.evaluate("""async () => {
+          const src = 'postMessage([navigator.languages, Intl.DateTimeFormat().resolvedOptions().timeZone])';
+          const w = new Worker(URL.createObjectURL(new Blob([src])));
+          const [wl, wtz] = await new Promise(r => w.onmessage = e => r(e.data));
+          const geo = (await navigator.permissions.query({name: 'geolocation'})).state;
+          return {pl: navigator.languages, wl, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, wtz, geo};
+        }""", isolated_context=False)
+    assert v["pl"] == v["wl"] == ["de-DE", "de", "en-US", "en"]
+    assert v["tz"] == v["wtz"] == "America/New_York"
+    assert v["geo"] == "prompt"
+
+
+def test_accept_languages_lists():
+    from ghostium.browser import accept_languages
+
+    assert accept_languages("en-US") == "en-US,en"
+    assert accept_languages("fr-FR") == "fr-FR,fr,en-US,en"

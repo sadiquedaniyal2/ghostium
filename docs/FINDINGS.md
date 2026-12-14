@@ -96,3 +96,24 @@ setting that Chrome's own settings and the WebRTC-control extensions write. In
 the re-run audit WebRTC gave no candidates at all. A site sees this as WebRTC
 offering no direct route, which is what any privacy-conscious or corporate
 Chrome looks like. It does not reveal an address that differs from the proxy.
+
+## F-007: the CDP locale override stops at the page; workers report the real language
+
+With `locale="de-DE"` set through Playwright, which uses CDP
+`Emulation.setLocaleOverride`, a page reported `navigator.languages =
+["de-DE"]`. Dedicated and shared workers on the same page still reported the
+machine's `["en-US","en"]`. Any script can start a worker and compare the two,
+so the mismatch gives the override away. The one-item list and the bare
+`Accept-Language: de-DE` header are also unlike any real Chrome.
+
+Fix: Ghostium writes Chrome's own content-language setting
+(`intl.accept_languages`, the setting under Settings > Languages) into the
+profile instead. Pages, iframes, every kind of worker and the header now all
+report `de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7`, the same list a real German
+Chrome sends. The browser menus keep the user's language. The timezone override
+was already the same in workers, because it applies to the whole renderer.
+
+A related change: the spoofed geolocation is no longer pre-granted. On a fresh
+profile, `permissions.query({name:'geolocation'})` used to return `granted`;
+it now returns `prompt`, as it does for real new visitors. Pass
+`grant_geolocation=True` to restore the old behaviour.

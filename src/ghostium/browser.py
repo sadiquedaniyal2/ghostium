@@ -54,6 +54,13 @@ def set_chrome_prefs(user_data_dir: str | Path, prefs: dict) -> None:
     path.write_text(json.dumps(merge(cur, prefs)), encoding="utf-8")
 
 
+def accept_languages(locale: str) -> str:
+    """The language list Chrome ships for ``locale`` (e.g. de-DE -> "de-DE,de,en-US,en")."""
+    base = locale.split("-")[0]
+    langs = [locale, base] + (["en-US", "en"] if base != "en" else [])
+    return ",".join(dict.fromkeys(langs))
+
+
 def find_brave() -> str:
     import os
     import shutil
@@ -243,6 +250,8 @@ class Ghostium:
         click_checkboxes: click "I'm not a robot" checkboxes like a person (no puzzle solving).
         on_challenge: callback(kind, url) when a human is needed.
         rotate_on_block: report the proxy as banned and rotate when a block is detected.
+        grant_geolocation: pre-allow location access (off: the permission stays "prompt",
+            as on a real fresh browser; the spoofed position is used once allowed).
     """
 
     proxy: str | Proxy | ProxyPool | list | None = None
@@ -260,6 +269,7 @@ class Ghostium:
     rotate_on_block: bool = True
     timezone: str | None = None
     locale: str | None = None
+    grant_geolocation: bool = False
     extra_args: list[str] = field(default_factory=list)
     home: Path = DEFAULT_HOME
 
@@ -385,10 +395,16 @@ class Ghostium:
         if tz:
             launch["timezone_id"] = tz
         if loc:
-            launch["locale"] = loc
+            # Chrome's own content-language setting (Settings > Languages), not the CDP locale
+            # override: that one only reaches pages, so workers kept reporting the machine's
+            # language (F-007). The browser's menus keep the user's language.
+            set_chrome_prefs(user_data_dir, {"intl": {"accept_languages": accept_languages(loc),
+                                                      "selected_languages": accept_languages(loc)}})
         if self.geo and (g := self.geo.geolocation()):
-            launch["geolocation"] = g
-            launch["permissions"] = ["geolocation"]
+            launch["geolocation"] = g  # position used only if the site asks and is allowed
+            if self.grant_geolocation:
+                # pre-granted reads as "granted" on a fresh profile, which real visitors rarely have
+                launch["permissions"] = ["geolocation"]
 
         if self.display == "virtual":
             from .display import VirtualDisplay
