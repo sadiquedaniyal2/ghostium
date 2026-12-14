@@ -159,6 +159,25 @@ _FIND = r"""(el, args) => {
   };
 }"""
 
+# How many levels above `el` the whole widget is. Callers often point at the search
+# <input> of a combobox (react-select: `input[aria-label=Month]`), which is tiny and never
+# shows the chosen value; the widget is the nearest ancestor that is still one control:
+# about as tall as a field and holding no other control (a row of Month/Day/Year stops it).
+_ROOT_DEPTH = r"""el => {
+  const r0 = el.getBoundingClientRect();
+  const typing = el.matches('input,textarea,[contenteditable=""],[contenteditable=true]');
+  if (!typing && r0.width >= 40 && r0.height >= 12) return 0;
+  const CTRL = 'input:not([type=hidden]),select,textarea,button,a[href],[role=combobox],[role=button],[role=listbox],[contenteditable=""],[contenteditable=true]';
+  let cur = el, n = 0;
+  while (n < 8 && cur.parentElement && cur.parentElement !== document.body) {
+    const p = cur.parentElement;
+    if (p.getBoundingClientRect().height > Math.max(80, r0.height * 3)) break;
+    if ([...p.querySelectorAll(CTRL)].some(c => !cur.contains(c))) break;
+    cur = p; n++;
+  }
+  return n;
+}"""
+
 _MARK_PRE = "el => { window.__ghostiumPre = new WeakSet([el, ...el.querySelectorAll('*')]); }"
 
 _NUM = re.compile(r"(\d+)")
@@ -316,16 +335,19 @@ _ACTIVE = r"""el => {
     const id = h && h.getAttribute && h.getAttribute('aria-activedescendant');
     if (id) { const n = document.getElementById(id); if (n) return (n.getAttribute('aria-label') || n.textContent || '').trim(); }
   }
-  const sel = document.querySelector('[role=option][aria-selected=true]:focus, [role=option]:focus');
+  const sel = document.querySelector('[role=option][aria-selected=true]:focus, [role=option]:focus')
+    // react-select 3/4 sets no aria-activedescendant: its highlighted option has an is-focused class
+    || document.querySelector('[id*="-option-"][class*="option--is-focused"], [id*="-option-"][class*="is-focused"]');
   return sel ? sel.textContent.trim() : null;
 }"""
 
 
-async def _keyboard_pick(human: Human, locator, option: str, exact: bool, max_steps: int = 400) -> str | None:
+async def _keyboard_pick(human: Human, locator, option: str, exact: bool, max_steps: int = 400,
+                         trigger=None) -> str | None:
     """Arrow through the list reading the widget's own highlight; Enter only on the exact option."""
     state = await locator.evaluate(_FIND, {"want": option, "exact": exact})
     if state["optionCount"] == 0:
-        await human.click(locator)
+        await human.click(trigger or locator)
         await asyncio.sleep(0.3)
     if await locator.evaluate(_ACTIVE) is None:
         await human.press("ArrowDown")  # many widgets highlight the first option on the first arrow
@@ -358,15 +380,16 @@ async def _keyboard_pick(human: Human, locator, option: str, exact: bool, max_st
 
 # --------------------------------------------------------------------- custom
 async def _select_custom(human: Human, locator, option: str, exact: bool, timeout: float, max_scrolls: int,
-                         strategy: str = "auto") -> str:
+                         strategy: str = "auto", trigger=None) -> str:
+    trigger = trigger or locator
     loop = asyncio.get_running_loop()
     if strategy == "keyboard":
         await locator.evaluate(_MARK_PRE)
-        if picked := await _keyboard_pick(human, locator, option, exact):
+        if picked := await _keyboard_pick(human, locator, option, exact, trigger=trigger):
             return picked
         raise SelectError(f"could not select {option!r} with the keyboard (no highlighted option exposed?)")
     await locator.evaluate(_MARK_PRE)
-    await human.click(locator)
+    await human.click(trigger)
     t_start = loop.time()
     deadline = loop.time() + timeout
     hard_deadline = loop.time() + timeout * 6
@@ -474,7 +497,7 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
             continue
         break
 
-    if strategy != "click" and (picked := await _keyboard_pick(human, locator, option, exact)):
+    if strategy != "click" and (picked := await _keyboard_pick(human, locator, option, exact, trigger=trigger)):
         return picked
     raise SelectError(f"option {option!r} not found in dropdown")
 
@@ -503,4 +526,12 @@ async def smart_select(
     info = await locator.evaluate(_NATIVE_INFO)
     if info is not None:
         return await _select_native(human, locator, info, option, exact, allow_js_fallback)
-    return await _select_custom(human, locator, option, exact, timeout, max_scrolls, strategy)
+    trigger = locator
+    if depth := await locator.evaluate(_ROOT_DEPTH):
+        # the widget is found and verified as a whole; the click still goes to what the
+        # caller pointed at, unless that is too small to aim for (react-select's 2px input)
+        locator = locator.locator(f"xpath=ancestor::*[{depth}]")
+        box = await trigger.bounding_box()
+        if box is None or box["width"] < 40 or box["height"] < 12:
+            trigger = locator
+    return await _select_custom(human, locator, option, exact, timeout, max_scrolls, strategy, trigger)

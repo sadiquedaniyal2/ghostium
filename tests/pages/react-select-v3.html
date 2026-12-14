@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>react-select v3 date of birth</title>
+<style>body{font:14px sans-serif;background:#313338;color:#ddd;margin:40px} .row{display:flex;gap:8px;width:420px} .row>div{flex:1}</style>
+</head><body>
+<h3>Date of birth</h3>
+<div class="row"><div id="month"></div><div id="day"></div><div id="year"></div></div>
+<p>Chosen: <span id="out"></span></p>
+<!-- react-select 3.x: options carry no ARIA role, the trigger has no aria-controls, and the
+     usual selector is the tiny <input aria-label="Month">, which never shows the chosen value -->
+<script type="module">
+import React from "https://esm.sh/react@16.14.0";
+import ReactDOM from "https://esm.sh/react-dom@16.14.0";
+import Select from "https://esm.sh/react-select@3.2.0?deps=react@16.14.0,react-dom@16.14.0";
+
+const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const opts = (xs) => xs.map(x => ({ value: String(x), label: String(x) }));
+const chosen = {};
+const show = () => document.getElementById("out").textContent = JSON.stringify(chosen);
+const mount = (id, placeholder, options) => ReactDOM.render(
+  React.createElement(Select, {
+    options, placeholder, "aria-label": placeholder, menuPlacement: "auto", maxMenuHeight: 215,
+    classNamePrefix: "css", onChange: (o) => { chosen[id] = o.label; show(); },
+  }), document.getElementById(id));
+mount("month", "Month", opts(months));
+mount("day", "Day", opts(Array.from({ length: 31 }, (_, i) => i + 1)));
+mount("year", "Year", opts(Array.from({ length: 2026 - 1900 + 1 }, (_, i) => 2026 - i)));
+window.__ready = true;
+</script>
+</body></html>

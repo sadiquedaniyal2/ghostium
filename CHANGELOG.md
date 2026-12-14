@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `human.select` works when given the inner `<input>` of a combobox (react-select, e.g. `input[aria-label=Month]` on sign-up date pickers): it finds and verifies the whole widget instead of the empty input. react-select 3/4 (options without ARIA roles) also works with `strategy="keyboard"`.
+
 ## 0.1.0 (first public release)
 
 **Use it anywhere**

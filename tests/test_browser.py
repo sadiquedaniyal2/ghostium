@@ -100,6 +100,25 @@ async def test_real_react_select_date_picker(server):
         assert await page.text_content("#out") == '{"month":"November","day":"17","year":"1990"}'
 
 
+@pytest.mark.parametrize("strategy", ["auto", "keyboard"])
+async def test_react_select_by_its_input(server, strategy):
+    """The usual selector is the tiny <input aria-label=Month>, which never shows the value:
+    react-select 5 and 3 (no ARIA roles on options, no aria-activedescendant)."""
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=False) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/react-select.html")
+        await page.wait_for_function("() => document.querySelector('.rs__control')", timeout=30000)
+        assert await page.human.select("#month-input", "April", exact=True, strategy=strategy) == "April"
+        assert await page.human.select("#day-input", "9", exact=True, strategy=strategy) == "9"
+        assert await page.text_content("#out") == '{"month":"April","day":"9"}'
+        await page.goto(server + "/react-select-v3.html")
+        await page.wait_for_function("() => window.__ready && document.querySelector('input')", timeout=30000)
+        assert await page.human.select("input[aria-label=Month]", "May", exact=True, strategy=strategy) == "May"
+        assert await page.human.select("input[aria-label=Day]", "1", exact=True, strategy=strategy) == "1"
+        assert await page.human.select("input[aria-label=Year]", "1990", exact=True, strategy=strategy) == "1990"
+        assert await page.text_content("#out") == '{"month":"May","day":"1","year":"1990"}'
+
+
 @pytest.mark.parametrize("widget", ["recaptcha", "hcaptcha"])
 async def test_real_captcha_checkbox_detected_and_clicked(server, widget):
     """Real widgets (official test keys, needs internet): must-do checkbox is detected and ticked."""
