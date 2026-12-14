@@ -8,7 +8,7 @@
 - `ghostium.sync` is the whole API without async/await. Event handlers and `expect_*` work.
 - `ghostium proxy serve` is a local no-auth proxy in front of your proxies, with rotation per connection or by interval, for Selenium, requests, curl or any language. `ProxyForwarder(per_connection=...)` does the same in-process.
 - `GHOSTIUM_HOME` moves the data folder.
-- `ghostium models download keys` installs the pretrained typing model (168k real typists; detector AUC 0.96 -> 0.65), checksummed. It is used automatically by every entry point. Non-commercial terms, from its training data.
+- The pretrained typing model downloads itself on first use (`GHOSTIUM_MODELS=off` opts out; `ghostium models download keys` pre-installs). It is the typing model (168k real typists; detector AUC 0.96 -> 0.65), checksummed. It is used automatically by every entry point. Non-commercial terms, from its training data.
 
 **Input and behaviour**
 - CDP input is the default: your mouse and keyboard stay free, and the events match hardware input field for field (F-004). Real OS input (Windows `SendInput` via a C module, Linux XTest) is opt-in.

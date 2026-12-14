@@ -58,8 +58,7 @@ Chrome, with how to reproduce it.
 
 ```bash
 pip install git+https://github.com/sadiquedaniyal2/ghostium
-ghostium models download keys      # optional: typing learned from 168k real typists (non-commercial)
-ghostium doctor                    # checks your setup and says how to fix anything missing
+ghostium doctor                    # optional: checks your setup and says how to fix anything missing
 ```
 
 ```python
@@ -78,7 +77,8 @@ async def main():
 asyncio.run(main())
 ```
 
-Needs Python 3.10+ and Google Chrome. **Not async?** Use `from ghostium.sync import Ghostium`:
+Needs Python 3.10+ and Google Chrome. That's all: the typing model learned from 168k real
+typists downloads itself on first use. **Not async?** Use `from ghostium.sync import Ghostium`:
 same API, no `await`.
 
 ## 🔌 Already have automation? Add one line
@@ -207,19 +207,20 @@ identity, troubleshooting and limits.
 ## 🧠 Learned behaviour
 
 ```bash
-ghostium models download keys   # pretrained typing model
 ghostium record                 # 10-minute click-and-type game: your own movement
 ghostium train --pretrain path/to/boun-mouse-dynamics-dataset   # mouse model: 19 people + you
 ```
 
-Once a model is in `~/.ghostium/models`, every session uses it automatically, through any
-entry point.
+The pretrained typing model downloads itself the first time a session types (once, about
+0.5 MB, checksummed). Every entry point uses it: `Ghostium`, `humanize()`, `cdp_url`, sync
+and pools. Offline or blocked? Ghostium falls back to its built-in typing.
 
 **Typing model:**
 - Trained on the [Aalto 136M Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/)
   dataset (Dhakal et al., CHI 2018).
-- Free for non-commercial use with attribution, like the dataset. For commercial use, keep the
-  built-in typing or train on data you're licensed to use.
+- Free for non-commercial use with attribution, like the dataset.
+- For commercial use, set `GHOSTIUM_MODELS=off`. The built-in typing needs no model, or you
+  can train on data you're licensed to use.
 
 **Mouse model:** pretrained on the
 [Boğaziçi Mouse Dynamics](https://data.mendeley.com/datasets/w6cxr8yc7p/1) dataset (CC BY 4.0).
@@ -240,5 +241,5 @@ solving, bulk account creation or credential tools.
 
 ## License
 
-Apache-2.0 for the code. The downloadable typing model has its own non-commercial terms
+Apache-2.0 for the code. The pretrained typing model has its own non-commercial terms
 (see above).

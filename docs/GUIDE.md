@@ -29,18 +29,21 @@ Linux (CDP input works; see [§12](#12-headless-servers-and-linux)).
 
 ```bash
 pip install git+https://github.com/sadiquedaniyal2/ghostium
-ghostium models download keys       # optional: pretrained typing model (non-commercial use, see below)
 ghostium doctor                     # checks Chrome, input, network; says how to fix what's missing
 ```
 
-**The typing model.** `ghostium models download keys` installs a typing model learned from
-168,000 real typists (Aalto 136M Keystrokes). It brings a detector's AUC against Ghostium's
-typing from 0.96 down to 0.65. Once installed, every session uses it automatically, through
-every entry point (`Ghostium`, `humanize`, `cdp_url`, `ghostium.sync`, pools). Its training
-data allows **non-commercial use with attribution only**, so the model has those terms too:
-the command shows them and asks first (`--accept-license` for scripts and Docker). In code:
-`ghostium.models.download("keys", accept_license=True)`. Without it, typing uses the built-in
-rule-based timing.
+**The typing model** comes automatically. The first time a session types, Ghostium downloads
+a model learned from 168,000 real typists (Aalto 136M Keystrokes; once, about 0.5 MB,
+checksummed into `~/.ghostium/models`) and logs a one-line notice. It brings a detector's AUC
+against Ghostium's typing from 0.96 down to 0.65. Every entry point uses it: `Ghostium`,
+`humanize`, `cdp_url`, `ghostium.sync`, pools.
+
+- Offline or blocked: typing quietly uses the built-in rule-based timing.
+- Its training data allows **non-commercial use with attribution only**, so the model has
+  those terms too. For commercial use, or to keep machines offline, set `GHOSTIUM_MODELS=off`.
+- To pre-install it (Docker images, air-gapped machines), run
+  `ghostium models download keys --accept-license`.
+- `GHOSTIUM_KEYS_MODEL=path/to/keys.onnx` uses your own model.
 
 From a clone, for development:
 

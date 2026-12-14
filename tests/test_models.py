@@ -51,3 +51,23 @@ def test_checksum_mismatch_installs_nothing(tmp_path, release):
 def test_unknown_model():
     with pytest.raises(KeyError):
         models.download("nope", accept_license=True)
+
+
+def test_ensure_auto_downloads_once_and_respects_opt_out(tmp_path, release, monkeypatch):
+    url, _ = release
+    monkeypatch.setattr(models, "RELEASE", url)
+    monkeypatch.setattr(models, "GHOSTIUM_HOME", tmp_path)
+    monkeypatch.setattr(models, "_tried", set())
+    monkeypatch.setenv("GHOSTIUM_MODELS", "off")
+    assert models.ensure("m") is False and not models.installed("m", tmp_path)
+    monkeypatch.setenv("GHOSTIUM_MODELS", "auto")
+    assert models.ensure("m") is True and models.installed("m", tmp_path)
+
+
+def test_ensure_never_raises_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "GHOSTIUM_HOME", tmp_path)
+    monkeypatch.setattr(models, "_tried", set())
+    monkeypatch.setattr(models, "RELEASE", "http://127.0.0.1:9")
+    monkeypatch.setenv("GHOSTIUM_MODELS", "auto")
+    assert models.ensure("keys") is False
+    assert models.ensure("keys") is False  # tried once per process, no retry storm

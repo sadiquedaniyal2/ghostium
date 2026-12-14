@@ -87,7 +87,12 @@ class LearnedKeys:
 
 
 def load_default(seed: int | None = None) -> LearnedKeys | None:
-    path = Path(os.environ.get("GHOSTIUM_KEYS_MODEL", DEFAULT_PATH))
+    custom = os.environ.get("GHOSTIUM_KEYS_MODEL")
+    path = Path(custom or DEFAULT_PATH)
+    if not custom and not (path.exists() and path.with_suffix(".json").exists()):
+        from ..models import ensure
+
+        ensure("keys")  # first use: fetch the pretrained model once (GHOSTIUM_MODELS=off disables)
     if not path.exists() or not path.with_suffix(".json").exists():
         return None
     try:
