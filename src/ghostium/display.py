@@ -31,8 +31,14 @@ class VirtualDisplay:
     def start(self) -> VirtualDisplay:
         r, w = os.pipe()
         w_, h_ = self.size
+        listen = ["-nolisten", "tcp"]
+        sock_dir = "/tmp/.X11-unix"
+        if os.path.isdir(sock_dir) and not os.access(sock_dir, os.W_OK):
+            # WSL2 (WSLg) and some containers mount this read-only. Linux abstract sockets
+            # need no directory, and Xlib clients (Chrome) find them first anyway.
+            listen += ["-nolisten", "unix"]
         self.proc = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(w), "-screen", "0", f"{w_}x{h_}x{self.depth}", "-nolisten", "tcp", "+extension", "XTEST"],
+            ["Xvfb", "-displayfd", str(w), "-screen", "0", f"{w_}x{h_}x{self.depth}", *listen, "+extension", "XTEST"],
             pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         os.close(w)

@@ -142,6 +142,18 @@ _FIND = r"""(el, args) => {
 
 _MARK_PRE = "el => { window.__ghostiumPre = new WeakSet([el, ...el.querySelectorAll('*')]); }"
 
+# Wheel scrolling is animated (~150 ms per notch in Chrome): read the list only once it
+# stops moving, or every reading lands mid-animation and the next scroll overshoots.
+# Runs in the isolated world, so the page cannot see this listener.
+_SETTLE = r"""el => new Promise(res => {
+  let t, quiet = 0;
+  const done = () => { removeEventListener('scroll', on, true); clearInterval(t); res(); };
+  const on = () => { quiet = 0; };
+  addEventListener('scroll', on, true);
+  t = setInterval(() => { if (++quiet >= 3) done(); }, 50);
+  setTimeout(done, 1500);
+})"""
+
 _VERIFY = r"""(el, want) => {
   const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const w = norm(want);
@@ -274,6 +286,7 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
 
         if found and not found["inView"] and state["container"]:
             await human.scroll_at(state["container"]["rect"], found["offset"])
+            await locator.evaluate(_SETTLE)
             await human.pause(0.15, 0.3)
             continue
         if found:
@@ -306,6 +319,7 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
                 deadline = min(max(deadline, loop.time() + 3.0), hard_deadline)
             last_scroll_top = top
             await human.scroll_at(container["rect"], direction * container["clientHeight"] * human.rng.uniform(0.6, 0.9))
+            await locator.evaluate(_SETTLE)
             scrolls += 1
             continue
 

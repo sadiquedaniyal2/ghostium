@@ -164,3 +164,19 @@ def test_key_timeline_types_exactly_with_rollover():
     assert kb.text == text
     assert not kb.down and not kb.shift, "keys left pressed"
     assert kb.max_held >= 2, "expected real rollover between plain keys"
+
+
+async def test_x11_wheel_accumulates_small_deltas():
+    """Trackpad-style scrolls (many tiny deltas) must not become one full notch each."""
+    from ghostium.human.backends import X11Backend
+
+    clicks = []
+    b = X11Backend.__new__(X11Backend)
+    b._acc = [0.0, 0.0]
+    b.x = type("X", (), {"button": lambda self, btn, down: clicks.append(btn) if down else None})()
+    for _ in range(30):
+        await b.wheel(8.0)  # 240 px in total
+    assert clicks == [5, 5]  # two 120 px notches down, not thirty
+    clicks.clear()
+    await b.wheel(-250.0)
+    assert clicks == [4, 4]

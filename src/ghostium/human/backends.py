@@ -218,13 +218,14 @@ class X11Backend:
     """Linux: real X server input (XTest) into the session's own display (e.g. a private Xvfb)."""
 
     name = "os"
-    WHEEL_PX = 53.0  # Chrome on X11 scrolls ~53 px per wheel click
+    WHEEL_PX = 120.0  # measured: Chrome 159 on X11 scrolls 120 px per wheel notch (animated, ~150 ms)
 
     def __init__(self, page, display: str) -> None:
         from ..native import X11Input
 
         self.page = page
         self.x = X11Input(display)
+        self._acc = [0.0, 0.0]  # sub-notch wheel remainder (y, x)
         self.origin = (0.0, 0.0)
         self.scale = 1.0
 
@@ -254,9 +255,15 @@ class X11Backend:
         self.x.button({"left": 1, "middle": 2, "right": 3}[button], down)
 
     async def wheel(self, delta_y: float, delta_x: float = 0.0) -> None:
-        for delta, neg, pos in ((delta_y, 4, 5), (delta_x, 6, 7)):
-            for _ in range(max(1, round(abs(delta) / self.WHEEL_PX)) if delta else 0):
-                b = pos if delta > 0 else neg
+        # Core X11 wheels only click in whole notches. A trackpad-style scroll arrives as
+        # many small deltas: add them up and click once half a notch has built up, so
+        # the total distance matches what was asked (not one full notch per tiny delta).
+        for i, (delta, neg, pos) in enumerate(((delta_y, 4, 5), (delta_x, 6, 7))):
+            self._acc[i] += delta
+            n = round(self._acc[i] / self.WHEEL_PX)
+            self._acc[i] -= n * self.WHEEL_PX
+            for _ in range(abs(n)):
+                b = pos if n > 0 else neg
                 self.x.button(b, True)
                 self.x.button(b, False)
 

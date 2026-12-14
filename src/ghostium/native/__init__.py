@@ -8,6 +8,7 @@ playback. If it is missing, falls back to an equivalent ctypes implementation
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import os
 import sys
 import time
@@ -204,8 +205,6 @@ class X11Input:
             self._lib = lib
             self._h = lib.gi_open(display.encode())
         else:
-            import ctypes.util
-
             self._x = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
             self._xt = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
             self._x.XOpenDisplay.restype = ctypes.c_void_p

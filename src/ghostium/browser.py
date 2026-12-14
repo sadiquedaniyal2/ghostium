@@ -198,7 +198,9 @@ class GhostPage:
         handle = kw.pop("handle_challenges", self._owner.handle_challenges)
         via = via or self._owner.navigate
         if via == "auto":
-            via = "address_bar" if self.human.backend.name == "os" else "cdp"
+            # X11 without a window manager: the omnibox popup window steals keyboard focus
+            # (focus follows the pointer), so typed URLs can get lost. Windows only for now.
+            via = "address_bar" if self.human.backend.name == "os" and sys.platform == "win32" else "cdp"
         if via == "address_bar":
             resp = await self._address_bar(url, kw.get("timeout"))
         else:

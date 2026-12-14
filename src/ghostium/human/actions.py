@@ -42,9 +42,13 @@ class Human:
         self.before_action: Callable[[], Awaitable[None]] | None = None
         self.learned = None
         if mouse_model in ("auto", "learned"):
-            from .learned import load_default
+            try:  # needs the optional `learned` extra (numpy, onnxruntime)
+                from .learned import load_default
 
-            self.learned = load_default()
+                self.learned = load_default()
+            except ImportError:
+                if mouse_model == "learned":
+                    raise
             if self.learned is None and mouse_model == "learned":
                 raise RuntimeError("no trained mouse model found (run: ghostium record, then ghostium train)")
         # click timing: measured from recordings when a model exists, else typical human values
