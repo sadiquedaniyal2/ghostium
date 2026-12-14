@@ -167,12 +167,16 @@ _ROOT_DEPTH = r"""el => {
   const r0 = el.getBoundingClientRect();
   const typing = el.matches('input,textarea,[contenteditable=""],[contenteditable=true]');
   if (!typing && r0.width >= 40 && r0.height >= 12) return 0;
+  // controls a person could use; aria-hidden / tabindex=-1 decorations (a chevron button) do not count
   const CTRL = 'input:not([type=hidden]),select,textarea,button,a[href],[role=combobox],[role=button],[role=listbox],[contenteditable=""],[contenteditable=true]';
+  const real = c => c.getAttribute('aria-hidden') !== 'true' && c.getAttribute('tabindex') !== '-1';
+  const big = n => { const r = n.getBoundingClientRect(); return r.width >= 40 && r.height >= 12; };
   let cur = el, n = 0;
-  while (n < 8 && cur.parentElement && cur.parentElement !== document.body) {
+  while (n < 10 && cur.parentElement && cur.parentElement !== document.body) {
     const p = cur.parentElement;
-    if (p.getBoundingClientRect().height > Math.max(80, r0.height * 3)) break;
-    if ([...p.querySelectorAll(CTRL)].some(c => !cur.contains(c))) break;
+    // a zero-size focus target (Discord: div[role=combobox][aria-label=Month]) climbs until visible
+    if (big(cur) && p.getBoundingClientRect().height > Math.max(80, r0.height * 3)) break;
+    if ([...p.querySelectorAll(CTRL)].some(c => !cur.contains(c) && real(c))) break;
     cur = p; n++;
   }
   return n;
@@ -522,7 +526,7 @@ async def smart_select(
     """
     if strategy not in ("auto", "click", "keyboard"):
         raise ValueError("strategy must be 'auto', 'click' or 'keyboard'")
-    await locator.wait_for(state="visible", timeout=timeout * 1000)
+    await locator.wait_for(state="attached", timeout=timeout * 1000)
     info = await locator.evaluate(_NATIVE_INFO)
     if info is not None:
         return await _select_native(human, locator, info, option, exact, allow_js_fallback)
@@ -534,4 +538,5 @@ async def smart_select(
         box = await trigger.bounding_box()
         if box is None or box["width"] < 40 or box["height"] < 12:
             trigger = locator
+    await locator.wait_for(state="visible", timeout=timeout * 1000)
     return await _select_custom(human, locator, option, exact, timeout, max_scrolls, strategy, trigger)

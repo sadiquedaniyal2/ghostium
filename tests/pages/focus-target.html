@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>zero-size focus target select</title>
+<style>
+body{font:14px sans-serif;background:#313338;color:#ddd;margin:40px}
+.row{display:flex;gap:8px;width:420px} .field{flex:1;position:relative;height:40px;border:1px solid #555;border-radius:4px;display:flex;align-items:center;padding:0 10px;cursor:pointer}
+.focus{position:absolute;width:0;height:0;overflow:hidden} .chev{margin-left:auto;background:none;border:0;color:#ddd}
+.pop{position:absolute;background:#2b2d31;border:1px solid #555;max-height:200px;overflow-y:auto;width:130px}
+.pop div{padding:8px 10px} .pop div:hover{background:#404249}
+</style></head><body>
+<h3>Date of birth</h3>
+<!-- like Discord's own select: the [role=combobox] people target is a 0x0 focus target;
+     the visible field around it opens a listbox portalled to <body> -->
+<div class="row" id="row"></div>
+<p>Chosen: <span id="out"></span></p>
+<script>
+const chosen = {};
+const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const make = (label, values) => {
+  const field = document.createElement('div'); field.className = 'field';
+  field.innerHTML = `<div class="btn"><div class="focus" role="combobox" aria-haspopup="listbox" aria-label="${label}" tabindex="0"></div>` +
+    `<span class="val">${label}</span></div><button class="chev" type="button" aria-hidden="true" tabindex="-1">v</button>`;
+  document.getElementById('row').appendChild(field);
+  field.addEventListener('click', () => {
+    if (document.querySelector('.pop')) return document.querySelector('.pop').remove();
+    const pop = document.createElement('div'); pop.className = 'pop'; pop.setAttribute('role', 'listbox');
+    const r = field.getBoundingClientRect();
+    pop.style.left = r.left + 'px'; pop.style.top = (r.bottom + 4) + 'px';
+    for (const v of values) {
+      const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = v;
+      o.addEventListener('click', e => { e.stopPropagation(); field.querySelector('.val').textContent = v;
+        chosen[label.toLowerCase()] = v; document.getElementById('out').textContent = JSON.stringify(chosen); pop.remove(); });
+      pop.appendChild(o);
+    }
+    document.body.appendChild(pop);
+  });
+};
+make('Month', months);
+make('Day', Array.from({length: 31}, (_, i) => String(i + 1)));
+make('Year', Array.from({length: 127}, (_, i) => String(2026 - i)));
+</script>
+</body></html>

@@ -119,6 +119,17 @@ async def test_react_select_by_its_input(server, strategy):
         assert await page.text_content("#out") == '{"month":"May","day":"1","year":"1990"}'
 
 
+async def test_select_by_zero_size_focus_target(server):
+    """Discord-style select: [aria-label=Month] is a hidden 0x0 combobox inside the visible field."""
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=False) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/focus-target.html")
+        assert await page.human.select("[aria-label=Month]", "May", exact=True) == "May"
+        assert await page.human.select("[aria-label=Day]", "17", exact=True) == "17"
+        assert await page.human.select("[aria-label=Year]", "1994", exact=True) == "1994"
+        assert await page.text_content("#out") == '{"month":"May","day":"17","year":"1994"}'
+
+
 @pytest.mark.parametrize("widget", ["recaptcha", "hcaptcha"])
 async def test_real_captcha_checkbox_detected_and_clicked(server, widget):
     """Real widgets (official test keys, needs internet): must-do checkbox is detected and ticked."""
