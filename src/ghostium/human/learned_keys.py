@@ -1,7 +1,8 @@
 """Runtime for the learned keystroke model (onnxruntime on CPU, ~40k params).
 
-Train it with ``ghostium train-keys`` (uses the Aalto 136M Keystrokes data,
-which is licensed for non-commercial use: the weights stay on your machine).
+Get it with ``ghostium models download keys`` (pretrained), or train your own with
+``ghostium train-keys``. Trained on the Aalto 136M Keystrokes data: non-commercial use
+with attribution only (see ``ghostium.models``).
 """
 
 from __future__ import annotations

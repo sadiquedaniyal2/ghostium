@@ -29,8 +29,18 @@ Linux (CDP input works; see [§12](#12-headless-servers-and-linux)).
 
 ```bash
 pip install git+https://github.com/sadiquedaniyal2/ghostium
+ghostium models download keys       # optional: pretrained typing model (non-commercial use, see below)
 ghostium doctor                     # checks Chrome, input, network; says how to fix what's missing
 ```
+
+**The typing model.** `ghostium models download keys` installs a typing model learned from
+168,000 real typists (Aalto 136M Keystrokes). It brings a detector's AUC against Ghostium's
+typing from 0.96 down to 0.65. Once installed, every session uses it automatically, through
+every entry point (`Ghostium`, `humanize`, `cdp_url`, `ghostium.sync`, pools). Its training
+data allows **non-commercial use with attribution only**, so the model has those terms too:
+the command shows them and asks first (`--accept-license` for scripts and Docker). In code:
+`ghostium.models.download("keys", accept_license=True)`. Without it, typing uses the built-in
+rule-based timing.
 
 From a clone, for development:
 
@@ -41,8 +51,7 @@ python scripts/build_native.py      # optional: the C input module for OS-level 
 pytest -m "not browser"             # fast unit tests;  pytest  runs the real-browser tests too
 ```
 
-Optional extras: `.[learned]` runs a mouse/typing model you trained yourself (numpy +
-onnxruntime, CPU), `.[train]` records and trains one ([README: learned behavior](../README.md#learned-behavior-train-on-your-own-movement)).
+Optional extra: `.[train]` records and trains your own models ([README: learned behavior](../README.md#-learned-behaviour)).
 
 ## 2. First script
 
@@ -237,7 +246,7 @@ Ghostium(persona=Persona(speed=1.2, wpm=85, hz=1000, scroll_device="trackpad"))
 | `scroll_device` | random | `"wheel"` (notched) or `"trackpad"` (smooth, with momentum) |
 
 A model trained on your own movement and typing replaces the rule-based motion
-automatically once it exists ([README](../README.md#learned-behavior-train-on-your-own-movement)).
+automatically once it exists ([README](../README.md#-learned-behaviour)).
 
 ## 5. Input: CDP or OS, and what sites can detect
 

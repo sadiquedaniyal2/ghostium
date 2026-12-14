@@ -107,18 +107,18 @@ def check_models() -> list[Check]:
 
         keys = load_keys()
         if keys is None:
-            out.append(Check(WARN, "typing model", "not trained: rule-based typing",
-                             "ghostium train-keys --data Keystrokes.zip  (Aalto 136M keystrokes)"))
+            out.append(Check(WARN, "typing model", "not installed: rule-based typing",
+                             "ghostium models download keys  (pretrained, non-commercial use; or train-keys)"))
         else:
             from .behavior.keys import NFEAT, NIDS
 
             ins = {i.name: i.shape[1] for i in keys.sess.get_inputs()}
             if ins.get("ids") != NIDS or ins.get("feats") != NFEAT:
-                out.append(Check(FAIL, "typing model", f"trained by an older version (inputs {ins})", "ghostium train-keys"))
+                out.append(Check(FAIL, "typing model", f"trained by an older version (inputs {ins})", "ghostium models download keys --force"))
             else:
                 out.append(Check(OK, "typing model", f"trained; {len(keys.styles)} typist styles"))
     except Exception as e:  # noqa: BLE001
-        out.append(Check(FAIL, "typing model", f"failed to load: {e}", "ghostium train-keys"))
+        out.append(Check(FAIL, "typing model", f"failed to load: {e}", "ghostium models download keys --force"))
     data = HOME / "data"
     n = len(list(data.glob("*.jsonl"))) if data.exists() else 0
     out.append(Check(OK if n >= 3 else INFO, "recordings", f"{n} session(s) in {data}",

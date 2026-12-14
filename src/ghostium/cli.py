@@ -124,6 +124,32 @@ async def _proxy_serve(a: argparse.Namespace) -> None:
         await fwd.stop()
 
 
+async def _models(a: argparse.Namespace) -> None:
+    from . import models
+
+    if a.mcmd == "list":
+        for m in models.MODELS.values():
+            state = "installed" if models.installed(m.name) else "not installed"
+            print(f"{m.name:6} {state:14} {m.summary}")
+        print(f"\nfolder: {models.model_dir()}")
+        return
+    m = models.MODELS.get(a.name)
+    if m is None:
+        print(f"error: unknown model {a.name!r}; available: {', '.join(models.MODELS)}", file=sys.stderr)
+        raise SystemExit(2)
+    accept = a.accept_license
+    if not accept:
+        print(m.license, "\n")
+        if not sys.stdin.isatty():
+            print("re-run with --accept-license to accept these terms", file=sys.stderr)
+            raise SystemExit(2)
+        accept = input("Accept these terms and download? [y/N] ").strip().lower() in ("y", "yes")
+        if not accept:
+            raise SystemExit(1)
+    dest = await asyncio.to_thread(models.download, a.name, accept_license=True, force=a.force)
+    print(f"installed {a.name} -> {dest} (used automatically from now on)")
+
+
 async def _proxy_check(a: argparse.Namespace) -> None:
     from .proxy import Proxy
     from .proxy.checker import check_many
@@ -341,6 +367,16 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--country", help="two-letter country for residential gateways")
     v.add_argument("--session-minutes", type=int, help="ask gateways to hold each IP this long")
     v.set_defaults(fn=_proxy_serve)
+
+    s = sub.add_parser("models", help="pretrained behaviour models (download / list)")
+    msub = s.add_subparsers(dest="mcmd", required=True)
+    m = msub.add_parser("download", help="download a pretrained model (checksummed)")
+    m.add_argument("name", help="model name, e.g. keys")
+    m.add_argument("--accept-license", action="store_true", help="accept the model's license terms without asking")
+    m.add_argument("--force", action="store_true", help="download again even if installed")
+    m.set_defaults(fn=_models)
+    m = msub.add_parser("list", help="available models and whether they are installed")
+    m.set_defaults(fn=_models)
 
     s = sub.add_parser("record", help="record your own mouse/typing behavior (training data)")
     s.add_argument("--no-browser", action="store_true", help="print the URL instead of opening it")
