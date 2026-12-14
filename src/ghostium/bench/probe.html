@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>StealthBench probes</title></head>
+<body>
+<h1>StealthBench</h1>
+<pre id="out">running</pre>
+<script>
+// Each probe: {id, verdict: pass|warn|fail|info, value, why}. Runs as an ordinary
+// page script, exactly like a detector would.
+(async () => {
+  const R = [];
+  const add = (id, verdict, value, why) => R.push({id, verdict, value, why});
+  const safe = async (id, fn) => { try { await fn(); } catch (e) { add(id, 'info', String(e), 'probe error'); } };
+  const ua = navigator.userAgent;
+
+  await safe('webdriver', () => add('webdriver', navigator.webdriver ? 'fail' : 'pass', navigator.webdriver, 'navigator.webdriver must be false'));
+  await safe('ua_headless', () => add('ua_headless', /Headless/i.test(ua) ? 'fail' : 'pass', ua, 'UA must not say HeadlessChrome'));
+
+  await safe('uach', async () => {
+    if (!navigator.userAgentData) return add('uach', 'warn', null, 'no userAgentData (unusual for Chrome)');
+    const brands = navigator.userAgentData.brands.map(b => b.brand);
+    const headless = brands.some(b => /Headless/i.test(b));
+    const hi = await navigator.userAgentData.getHighEntropyValues(['platform', 'platformVersion', 'fullVersionList']);
+    const uaPlat = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : '?';
+    const mismatch = hi.platform && uaPlat !== '?' && hi.platform !== uaPlat;
+    add('uach', headless || mismatch ? 'fail' : 'pass', {brands, platform: hi.platform, uaPlat}, 'Client Hints must agree with the UA');
+  });
+
+  await safe('plugins', () => add('plugins', navigator.plugins.length === 0 ? 'warn' : 'pass', navigator.plugins.length, 'desktop Chrome exposes 5 PDF plugins'));
+  await safe('languages', () => add('languages', navigator.languages && navigator.languages.length ? 'pass' : 'fail', navigator.languages, 'languages must be non-empty'));
+  await safe('window_chrome', () => add('window_chrome', /Chrome/.test(ua) && !window.chrome ? 'fail' : 'pass', !!window.chrome, 'Chrome exposes window.chrome'));
+
+  // CDP Runtime domain leak (classic Error.stack getter trick). Recent Chrome no
+  // longer triggers it reliably, so a clean result is informational, not a pass.
+  await safe('cdp_runtime', () => {
+    let touched = false;
+    const e = new Error('x');
+    Object.defineProperty(e, 'stack', { configurable: true, get() { touched = true; return ''; } });
+    console.debug(e);
+    add('cdp_runtime', touched ? 'fail' : 'info', touched, 'Runtime.enable side effect (legacy check)');
+  });
+
+  const early = {outer: [outerWidth, outerHeight], inner: [innerWidth, innerHeight], pos: [screenX, screenY]};
+  add('window_geometry_early', 'info', early, 'at script start (fresh renderers may report 0 briefly)');
+  await safe('window_geometry', async () => {
+    if (document.readyState !== 'complete') await new Promise(r => addEventListener('load', r, {once: true}));
+    await new Promise(r => setTimeout(r, 500));
+    const noChrome = outerHeight - innerHeight <= 0 || outerWidth === 0;
+    const atOrigin = screenX === 0 && screenY === 0;
+    add('window_geometry', noChrome ? 'fail' : (atOrigin ? 'warn' : 'pass'),
+        {outer: [outerWidth, outerHeight], inner: [innerWidth, innerHeight], pos: [screenX, screenY]},
+        'after load: real windows have toolbars and are rarely at the exact origin');
+  });
+
+  await safe('screen', () => {
+    const s = [screen.width, screen.height];
+    const vm = (s[0] === 800 && s[1] === 600) || (s[0] === 1024 && s[1] === 768);
+    add('screen', vm ? 'warn' : 'pass', {size: s, avail: [screen.availWidth, screen.availHeight], depth: screen.colorDepth}, 'VM-like screen sizes stand out');
+  });
+
+  await safe('hardware', () => {
+    const c = navigator.hardwareConcurrency, m = navigator.deviceMemory;
+    add('hardware', c <= 2 || (m !== undefined && m <= 1) ? 'warn' : 'pass', {cores: c, memory: m}, 'tiny cloud-VM hardware stands out');
+  });
+
+  await safe('webgl', () => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    if (!gl) return add('webgl', 'fail', null, 'WebGL unavailable');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    const v = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+    add('webgl', /SwiftShader|llvmpipe|softpipe/i.test(r) ? 'fail' : 'pass', {vendor: v, renderer: r}, 'software renderers reveal servers/VMs');
+  });
+
+  await safe('timezone', () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const want = new URLSearchParams(location.search).get('tz');
+    add('timezone', want ? (tz === want ? 'pass' : 'fail') : 'info', {tz, expected: want}, 'timezone must match the exit IP');
+  });
+
+  await safe('locale', () => {
+    const intl = Intl.DateTimeFormat().resolvedOptions().locale;
+    const lang = navigator.language;
+    add('locale', intl.split('-')[0] === lang.split('-')[0] ? 'pass' : 'warn', {intl, language: lang}, 'Intl locale and navigator.language should agree');
+  });
+
+  await safe('permissions', async () => {
+    const q = await navigator.permissions.query({name: 'notifications'});
+    const bad = Notification.permission === 'denied' && q.state === 'prompt';
+    add('permissions', bad ? 'fail' : 'pass', {notification: Notification.permission, query: q.state}, 'headless permission quirk');
+  });
+
+  await safe('worker_consistency', async () => {
+    const src = 'postMessage({ua: navigator.userAgent, cores: navigator.hardwareConcurrency, lang: navigator.language, wd: navigator.webdriver})';
+    const w = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
+    const d = await new Promise((res, rej) => { w.onmessage = e => res(e.data); w.onerror = rej; setTimeout(() => rej('timeout'), 3000); });
+    const same = d.ua === ua && d.cores === navigator.hardwareConcurrency && d.lang === navigator.language && !d.wd;
+    add('worker_consistency', same ? 'pass' : 'fail', d, 'spoofed values must be identical inside workers');
+  });
+
+  await safe('iframe_consistency', () => {
+    const f = document.createElement('iframe'); f.srcdoc = ''; document.body.appendChild(f);
+    const n = f.contentWindow.navigator;
+    const same = n.userAgent === ua && n.webdriver === navigator.webdriver && n.languages.join() === navigator.languages.join();
+    f.remove();
+    add('iframe_consistency', same ? 'pass' : 'fail', null, 'values must match inside iframes');
+  });
+
+  await safe('native_functions', () => {
+    const getters = ['webdriver', 'languages', 'plugins', 'hardwareConcurrency', 'userAgent'].map(k => {
+      const d = Object.getOwnPropertyDescriptor(Navigator.prototype, k);
+      return d && d.get ? [k, /\{\s*\[native code\]\s*\}/.test(Function.prototype.toString.call(d.get))] : [k, true];
+    });
+    const own = Object.getOwnPropertyNames(navigator).length;
+    const patched = getters.filter(g => !g[1]).map(g => g[0]);
+    add('native_functions', patched.length || own ? 'fail' : 'pass', {patched, ownProps: own}, 'JS-patched getters are detectable');
+  });
+
+  await safe('speech_voices', async () => {
+    const voices = await new Promise(res => {
+      const v = speechSynthesis.getVoices(); if (v.length) return res(v);
+      speechSynthesis.onvoiceschanged = () => res(speechSynthesis.getVoices()); setTimeout(() => res(speechSynthesis.getVoices()), 1500);
+    });
+    add('speech_voices', voices.length ? 'pass' : 'warn', voices.length, 'real desktops have OS voices');
+  });
+
+  await safe('media_devices', async () => {
+    const d = await navigator.mediaDevices.enumerateDevices();
+    add('media_devices', d.length ? 'pass' : 'warn', d.map(x => x.kind), 'no audio/video devices suggests a server');
+  });
+
+  await safe('audio', () => {
+    const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 44100, 44100);
+    add('audio', 'info', {sampleRate: ctx.sampleRate}, 'reported for coherence analysis');
+  });
+
+  await safe('codecs', () => {
+    const v = document.createElement('video');
+    const h264 = v.canPlayType('video/mp4; codecs="avc1.42E01E"');
+    add('codecs', /Chrome/.test(ua) && !h264 ? 'fail' : 'pass', {h264}, 'Google Chrome ships H.264; plain Chromium builds do not');
+  });
+
+  await safe('touch_pointer', () => {
+    const fine = matchMedia('(pointer: fine)').matches;
+    const tp = navigator.maxTouchPoints;
+    const desktop = /Windows|Macintosh|X11/.test(ua);
+    add('touch_pointer', desktop && !fine ? 'warn' : 'pass', {pointerFine: fine, maxTouchPoints: tp}, 'desktop UA should report a fine pointer');
+  });
+
+  await safe('storage_quota', async () => {
+    const e = await navigator.storage.estimate();
+    const gb = e.quota / 2 ** 30;
+    add('storage_quota', gb < 1 ? 'warn' : 'pass', Math.round(gb), 'tiny quota looks like incognito/tmpfs');
+  });
+
+  const score = R.reduce((s, r) => s + (r.verdict === 'pass' ? 1 : r.verdict === 'warn' ? 0.5 : r.verdict === 'fail' ? 0 : 0), 0);
+  const graded = R.filter(r => r.verdict !== 'info').length;
+  const payload = JSON.stringify({score, graded, results: R});
+  document.getElementById('out').textContent = payload;
+  const run = new URLSearchParams(location.search).get('report');
+  if (run) await fetch('/report/' + encodeURIComponent(run), {method: 'POST', body: payload}).catch(() => {});
+  document.title = 'done';
+})();
+</script>
+</body>
+</html>

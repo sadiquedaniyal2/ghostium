@@ -1,0 +1,22 @@
+# StealthBench real-world targets: one URL per line.
+#
+# Add pages you are allowed to test that are protected by the vendors below.
+# Each run loads every page ONCE per contender. Keep volume low (e.g. weekly),
+# respect site terms, and never test login or checkout flows you don't own.
+#
+# The runner reports per contender: pass / challenge kind / blocked, plus the
+# protecting vendor (detected from cookies: datadome, akamai, perimeterx,
+# kasada, imperva, cloudflare, aws_waf).
+#
+#   ghostium bench --contenders baseline,ghostium,patchright --targets bench/targets.txt
+#
+# --- DataDome ---
+# https://...
+# --- Akamai Bot Manager ---
+# https://...
+# --- PerimeterX / HUMAN ---
+# https://...
+# --- Kasada ---
+# https://...
+# --- Cloudflare Bot Management ---
+# https://...

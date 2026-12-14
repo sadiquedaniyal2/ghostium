@@ -1,0 +1,333 @@
+"""The main entry point: ``Ghostium``.
+
+    async with Ghostium(proxy="socks5://user:pass@host:1080", profile="acct1") as gb:
+        page = await gb.new_page()
+        await page.goto("https://example.com")
+        await page.human.click("text=More information")
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import shutil
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from . import challenges
+from .geo import GeoInfo, lookup_exit
+from .human import Human, Persona
+from .proxy import Proxy, ProxyForwarder, ProxyPool
+
+DEFAULT_HOME = Path.home() / ".ghostium"
+
+
+@dataclass
+class Profile:
+    """Persistent identity: browser storage + bound proxy session + persona + geo."""
+
+    name: str
+    dir: Path
+    persona: Persona
+    proxy: str | None = None
+    geo: dict | None = None
+
+    @classmethod
+    def load_or_create(cls, name: str, home: Path = DEFAULT_HOME) -> Profile:
+        d = home / "profiles" / name
+        meta = d / "ghostium.json"
+        if meta.exists():
+            data = json.loads(meta.read_text(encoding="utf-8"))
+            return cls(name, d, Persona.from_dict(data.get("persona", {})), data.get("proxy"), data.get("geo"))
+        d.mkdir(parents=True, exist_ok=True)
+        p = cls(name, d, Persona.random(random.Random()))
+        p.save()
+        return p
+
+    def save(self) -> None:
+        data = {"persona": self.persona.to_dict(), "proxy": self.proxy, "geo": self.geo}
+        (self.dir / "ghostium.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    @property
+    def user_data_dir(self) -> Path:
+        return self.dir / "chrome"
+
+
+class GhostPage:
+    """A Playwright ``Page`` plus ``.human`` and ``.challenge`` helpers.
+
+    Every Playwright attribute is delegated, so existing code keeps working.
+    """
+
+    def __init__(self, page, human: Human, owner: Ghostium) -> None:
+        self._page = page
+        self.human = human
+        self._owner = owner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._page, name)
+
+    @property
+    def raw(self):
+        return self._page
+
+    async def challenge(self) -> challenges.Challenge | None:
+        return await challenges.detect(self._page)
+
+    async def wait_for_clear(self, **kw) -> challenges.Challenge | None:
+        kw.setdefault("on_handoff", self._owner.on_challenge)
+        return await challenges.wait_for_clear(self._page, **kw)
+
+    async def goto(self, url: str, *, via: str | None = None, **kw):
+        """Navigate, then (by default) wait out interstitials / hand off real challenges.
+
+        ``via``: "address_bar" types the URL into the omnibox with OS-level input
+        (browser-initiated, no CDP navigation; default in OS input mode), or "cdp"
+        (Page.navigate, like Playwright). CDP navigation intermittently exposes
+        zeroed window geometry to early page scripts; see docs/FINDINGS.md.
+        """
+        handle = kw.pop("handle_challenges", self._owner.handle_challenges)
+        via = via or self._owner.navigate
+        if via == "auto":
+            via = "address_bar" if self.human.backend.name == "os" else "cdp"
+        if via == "address_bar":
+            resp = await self._address_bar(url, kw.get("timeout"))
+        else:
+            resp = await self._page.goto(url, **kw)
+        if handle:
+            hit = await self.wait_for_clear()
+            if hit is not None:
+                self._owner._report_challenge(hit)
+        return resp
+
+    async def _address_bar(self, url: str, timeout: float | None):
+        if self.human.backend.name != "os":
+            raise RuntimeError("address-bar navigation needs OS-level input (input='os')")
+        h = self.human
+        async with self._page.expect_navigation(timeout=timeout or 60000, wait_until="load") as nav:
+            async with h._lock:
+                await h.backend.prepare()
+                await h.backend.key("Control", True)
+                await h._press("l")
+                await h.backend.key("Control", False)
+            await h.pause(0.2, 0.5)
+            await h.type(None, url)
+            await h.pause(0.15, 0.4)
+            await h.press("Enter")
+        return await nav.value
+
+
+@dataclass
+class Ghostium:
+    """Launch a stealth browser session.
+
+    Args:
+        proxy: proxy URL, ``Proxy``, or ``ProxyPool`` (a sticky session per profile is used).
+        profile: profile name for a persistent identity (None = throwaway profile).
+        engine: "chrome" (installed Google Chrome, default), "chromium" (bundled),
+            or a path to any Chromium-based stealth build (e.g. Clearcote).
+        headless: headful is strongly preferred; headless is more detectable.
+        input: "os" (real OS input, Windows), "cdp", or "auto" (os when headful on Windows).
+        coherence: align timezone/locale/geolocation with the proxy's exit IP.
+        persona: override the behavior persona (default: random, stable per profile).
+        navigate: "auto" (address bar in OS input mode, else CDP), "address_bar", or "cdp".
+        handle_challenges: after goto(), wait out interstitials / hand off puzzles.
+        on_challenge: callback(kind, url) when a human is needed.
+        rotate_on_block: report the proxy as banned and rotate when a block is detected.
+    """
+
+    proxy: str | Proxy | ProxyPool | list | None = None
+    profile: str | None = None
+    persona: Persona | None = None
+    engine: str = "chrome"
+    headless: bool = False
+    input: str = "auto"
+    coherence: bool = True
+    navigate: str = "auto"
+    handle_challenges: bool = True
+    on_challenge: Callable[[challenges.Challenge, str], Awaitable[None] | None] | None = None
+    rotate_on_block: bool = True
+    timezone: str | None = None
+    locale: str | None = None
+    extra_args: list[str] = field(default_factory=list)
+    home: Path = DEFAULT_HOME
+
+    # runtime state
+    context: Any = field(default=None, init=False, repr=False)
+    geo: GeoInfo | None = field(default=None, init=False)
+    _pw: Any = field(default=None, init=False, repr=False)
+    _forwarder: ProxyForwarder | None = field(default=None, init=False, repr=False)
+    _upstream: Proxy | None = field(default=None, init=False, repr=False)
+    _profile: Profile | None = field(default=None, init=False, repr=False)
+    _tmpdir: str | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # ergonomic proxy inputs: a list of URLs, or a path to a proxies file
+        if isinstance(self.proxy, (list, tuple)):
+            self.proxy = ProxyPool.from_list(self.proxy)
+        elif isinstance(self.proxy, str) and "://" not in self.proxy and Path(self.proxy).is_file():
+            self.proxy = ProxyPool.from_file(self.proxy)
+        self.home = Path(self.home)
+
+    @classmethod
+    def from_config(cls, path: str | Path, **overrides) -> Ghostium:
+        """Load options from a JSON file (keys = constructor arguments)."""
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(data.get("persona"), dict):
+            data["persona"] = Persona.from_dict(data["persona"])
+        return cls(**(data | overrides))
+
+    # ------------------------------------------------------------- lifecycle
+    async def __aenter__(self) -> Ghostium:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.close()
+
+    def _resolve_input(self) -> str:
+        if self.input != "auto":
+            return self.input
+        return "os" if (sys.platform == "win32" and not self.headless) else "cdp"
+
+    def _pick_upstream(self) -> Proxy | None:
+        if self.proxy is None:
+            return None
+        if isinstance(self.proxy, ProxyPool):
+            key = self.profile or "default"
+            if self._profile and self._profile.proxy:
+                return Proxy.parse(self._profile.proxy)
+            return self.proxy.acquire(key)
+        return Proxy.parse(self.proxy).with_session(self.profile)
+
+    async def start(self) -> Ghostium:
+        from patchright.async_api import async_playwright
+
+        if self.profile:
+            self._profile = Profile.load_or_create(self.profile, self.home)
+            user_data_dir = str(self._profile.user_data_dir)
+            if self.persona is not None:
+                self._profile.persona = self.persona
+                self._profile.save()
+            self.persona = self._profile.persona
+        else:
+            self._tmpdir = tempfile.mkdtemp(prefix="ghostium-")
+            user_data_dir = self._tmpdir
+            self.persona = self.persona or Persona.random()
+
+        self._upstream = self._pick_upstream()
+        if self._profile and self._upstream and isinstance(self.proxy, ProxyPool):
+            self._profile.proxy = self._upstream.url()  # sticky binding survives restarts
+            self._profile.save()
+
+        if self._upstream is not None:
+            on_err = self.proxy.report_failure if isinstance(self.proxy, ProxyPool) else None
+            self._forwarder = await ProxyForwarder(self._upstream, on_upstream_error=on_err).start()
+
+        if self.coherence:
+            self.geo = await lookup_exit(self._forwarder.url if self._forwarder else None)
+            if self._profile:
+                self._profile.geo = self.geo.to_dict()
+                self._profile.save()
+
+        args = [
+            # keep WebRTC on the proxy path: no direct UDP that would reveal the real IP
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            *self.extra_args,
+        ]
+        launch: dict[str, Any] = {
+            "user_data_dir": user_data_dir,
+            "headless": self.headless,
+            "no_viewport": True,
+            # Playwright defaults to --no-sandbox, which shows a warning infobar that
+            # shrinks the viewport by ~56px (measurable from JS) and weakens security.
+            "chromium_sandbox": True,
+            "args": args,
+        }
+        if self.engine in ("chrome", "msedge"):
+            launch["channel"] = self.engine
+        elif self.engine != "chromium":
+            launch["executable_path"] = self.engine  # any Chromium-based stealth build
+        if self._forwarder:
+            launch["proxy"] = {"server": self._forwarder.url}
+
+        tz = self.timezone or (self.geo.timezone if self.geo else None)
+        loc = self.locale or (self.geo.locale if self.geo else None)
+        if tz:
+            launch["timezone_id"] = tz
+        if loc:
+            launch["locale"] = loc
+        if self.geo and (g := self.geo.geolocation()):
+            launch["geolocation"] = g
+            launch["permissions"] = ["geolocation"]
+
+        self._pw = await async_playwright().start()
+        self.context = await self._pw.chromium.launch_persistent_context(**launch)
+        return self
+
+    async def close(self) -> None:
+        if self.context is not None:
+            await self.context.close()
+            self.context = None
+        if self._pw is not None:
+            await self._pw.stop()
+            self._pw = None
+        if self._forwarder is not None:
+            await self._forwarder.stop()
+            self._forwarder = None
+        if self._tmpdir:
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+
+    # ---------------------------------------------------------------- pages
+    def wrap(self, page) -> GhostPage:
+        return GhostPage(page, Human(page, input=self._resolve_input(), persona=self.persona), self)
+
+    async def new_page(self) -> GhostPage:
+        # Always use a fresh tab: on the launch tab's first navigation Chrome reports
+        # outerWidth/outerHeight/screenX/screenY as 0 to early scripts (real user
+        # launches don't), so we retire the initial tab instead of reusing it.
+        initial = [p for p in self.context.pages if p.url in ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")]
+        page = await self.context.new_page()
+        for p in initial:
+            await p.close()
+        return self.wrap(page)
+
+    # ---------------------------------------------------------------- proxy
+    @property
+    def upstream(self) -> Proxy | None:
+        return self._upstream
+
+    async def rotate_proxy(self, *, recheck_geo: bool = True) -> Proxy | None:
+        """Switch to a fresh exit without restarting the browser."""
+        if not isinstance(self.proxy, ProxyPool) or self._forwarder is None:
+            raise RuntimeError("rotate_proxy needs a ProxyPool")
+        if self._upstream:
+            self.proxy.report_ban(self._upstream)
+        self._upstream = self.proxy.acquire(None)
+        self._forwarder.set_upstream(self._upstream)
+        if self._profile:
+            self._profile.proxy = self._upstream.url()
+            self._profile.save()
+        if recheck_geo and self.coherence:
+            new_geo = await lookup_exit(self._forwarder.url)
+            if self.geo and new_geo.timezone != self.geo.timezone:
+                # timezone is fixed at launch; a mismatched exit is a coherence leak
+                import warnings
+
+                warnings.warn(
+                    f"rotated exit is in {new_geo.timezone}, browser runs {self.geo.timezone}; "
+                    "restart the session or use a geo-targeted pool",
+                    stacklevel=2,
+                )
+        return self._upstream
+
+    def _report_challenge(self, kind: challenges.Challenge) -> None:
+        if self.rotate_on_block and isinstance(self.proxy, ProxyPool) and self._upstream and kind in {
+            challenges.Challenge.DATADOME, challenges.Challenge.PERIMETERX, challenges.Challenge.AKAMAI,
+            challenges.Challenge.GENERIC_BLOCK, challenges.Challenge.KASADA,
+        }:
+            self.proxy.report_ban(self._upstream)

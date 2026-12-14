@@ -1,0 +1,260 @@
+"""Smart select: operate any dropdown like a person, then verify the result.
+
+Handles native ``<select>``, ARIA comboboxes/listboxes (MUI, Ant Design,
+Headless UI, Radix, react-select...), options rendered in portals at
+``<body>`` level, open shadow roots, searchable/async autocompletes, and
+virtualized lists where only visible rows exist in the DOM.
+
+Playwright's ``select_option`` only supports native ``<select>`` and sets the
+value via script; here every step is real pointer/keyboard input.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..human.actions import Human
+
+
+class SelectError(RuntimeError):
+    pass
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def match_index(labels: list[str], wanted: str, *, exact: bool = False) -> int:
+    """Best match: exact > prefix > substring (case/space-insensitive). -1 if none."""
+    w = _norm(wanted)
+    normed = [_norm(x) for x in labels]
+    for i, n in enumerate(normed):
+        if n == w:
+            return i
+    if exact:
+        return -1
+    for i, n in enumerate(normed):
+        if n.startswith(w):
+            return i
+    for i, n in enumerate(normed):
+        if w in n:
+            return i
+    return -1
+
+
+def typeahead_prefix(labels: list[str], index: int, *, min_len: int = 2) -> str:
+    """Shortest prefix (>= min_len chars) that uniquely identifies ``labels[index]``."""
+    target = labels[index]
+    others = [_norm(x) for i, x in enumerate(labels) if i != index]
+    for n in range(min_len, len(target) + 1):
+        p = _norm(target[:n])
+        if not any(o.startswith(p) for o in others):
+            return target[:n]
+    return target
+
+
+# --------------------------------------------------------------- page scripts
+_NATIVE_INFO = """el => {
+  if (el.tagName !== 'SELECT') return null;
+  return {
+    multiple: el.multiple,
+    selectedIndex: el.selectedIndex,
+    options: [...el.options].map(o => ({text: (o.label || o.text).trim(), disabled: o.disabled || (o.parentElement && o.parentElement.disabled) || false})),
+  };
+}"""
+
+# Runs with the trigger element as `el`. Finds visible options anywhere
+# (portals, open shadow roots), preferring listboxes the trigger points to.
+_FIND = r"""(el, args) => {
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(args.want);
+  const ROLE_SEL = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem]';
+  const all = [];
+  const walk = root => { for (const n of root.querySelectorAll('*')) { all.push(n); if (n.shadowRoot) walk(n.shadowRoot); } };
+  walk(document);
+  const visible = n => {
+    const r = n.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const s = getComputedStyle(n);
+    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0.05;
+  };
+  const scrollParent = n => {
+    for (let p = n.parentElement; p && p !== document.body; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (/(auto|scroll)/.test(s.overflowY) && p.scrollHeight > p.clientHeight + 2) return p;
+    }
+    return null;
+  };
+  // listboxes referenced by the trigger (or its descendants)
+  const ids = new Set();
+  for (const n of [el, ...el.querySelectorAll('*')]) {
+    for (const a of ['aria-controls', 'aria-owns']) (n.getAttribute(a) || '').split(/\s+/).filter(Boolean).forEach(i => ids.add(i));
+  }
+  const owned = [...ids].map(i => document.getElementById(i)).filter(Boolean);
+  let options = [];
+  for (const root of owned) options.push(...root.querySelectorAll(ROLE_SEL));
+  if (!options.length) options = all.filter(n => n.matches(ROLE_SEL));
+  options = options.filter(n => !el.contains(n) && visible(n));
+  let usedFallback = false;
+  if (!options.length) {
+    // no ARIA: visible leaf-ish elements outside the trigger whose own text matches
+    usedFallback = true;
+    options = all.filter(n => !el.contains(n) && n !== el && visible(n) && n.children.length <= 2 && norm(n.textContent) && norm(n.textContent).length < 200)
+                 .filter(n => norm(n.textContent).includes(want));
+  }
+  const labels = options.map(n => norm(n.getAttribute('aria-label') || n.textContent));
+  let idx = labels.indexOf(want);
+  if (idx < 0 && !args.exact) idx = labels.findIndex(l => l.startsWith(want));
+  if (idx < 0 && !args.exact) idx = labels.findIndex(l => l.includes(want));
+  if (usedFallback && idx >= 0) {  // choose the deepest matching element
+    const matching = options.filter((n, i) => labels[i] === labels[idx]);
+    const best = matching.reduce((a, b) => (a.contains(b) ? b : a));
+    idx = options.indexOf(best);
+  }
+  const container = owned.find(o => o.scrollHeight > o.clientHeight + 2) || (options[0] && scrollParent(options[0])) || owned[0] || null;
+  const rectOf = n => { const r = n.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; };
+  let found = null;
+  if (idx >= 0) {
+    const n = options[idx];
+    const r = n.getBoundingClientRect();
+    let inView = r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+    const sp = scrollParent(n);
+    if (sp) { const c = sp.getBoundingClientRect(); inView = inView && r.top >= c.top - 1 && r.bottom <= c.bottom + 1; }
+    found = {rect: rectOf(n), inView, text: (n.textContent || '').trim(), offset: sp ? r.top - sp.getBoundingClientRect().top - sp.clientHeight / 2 : 0};
+  }
+  return {
+    found,
+    optionCount: options.length,
+    container: container ? {rect: rectOf(container), scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight} : null,
+    editable: el.matches('input,textarea,[contenteditable=""],[contenteditable=true]') || !!el.querySelector('input:not([type=hidden])'),
+  };
+}"""
+
+_VERIFY = r"""(el, want) => {
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const w = norm(want);
+  const texts = [el.innerText, el.value, ...[...el.querySelectorAll('input')].map(i => i.value)];
+  const own = el.getAttribute('aria-activedescendant');
+  return texts.some(t => norm(t).includes(w)) || (own && norm((document.getElementById(own) || {}).textContent).includes(w));
+}"""
+
+
+# --------------------------------------------------------------------- native
+async def _select_native(human: Human, locator, info: dict, option: str, exact: bool, allow_js_fallback: bool) -> str:
+    labels = [o["text"] for o in info["options"]]
+    idx = match_index(labels, option, exact=exact)
+    if idx < 0:
+        raise SelectError(f"option {option!r} not found in <select> ({len(labels)} options)")
+    if info["options"][idx]["disabled"]:
+        raise SelectError(f"option {labels[idx]!r} is disabled")
+    if info["selectedIndex"] == idx:
+        return labels[idx]
+
+    enabled = [i for i, o in enumerate(info["options"]) if not o["disabled"]]
+    cur = info["selectedIndex"] if info["selectedIndex"] in enabled else (enabled[0] if enabled else 0)
+    steps = enabled.index(idx) - (enabled.index(cur) if cur in enabled else 0)
+
+    await human.click(locator)  # opens the real popup
+    await human.pause(0.2, 0.5)
+    if abs(steps) <= 8:
+        key = "ArrowDown" if steps > 0 else "ArrowUp"
+        for _ in range(abs(steps)):
+            await human.press(key)
+            await asyncio.sleep(human.rng.uniform(0.05, 0.16))
+    else:  # long list: type-ahead like a person would
+        prefix = typeahead_prefix(labels, idx)
+        await human.type(None, prefix)
+    await human.pause(0.1, 0.3)
+    await human.press("Enter")
+    await asyncio.sleep(0.15)
+
+    if await locator.evaluate("el => el.selectedIndex") == idx:
+        return labels[idx]
+    # retry on the closed (focused) select with arrow keys from the new position
+    now = await locator.evaluate("el => el.selectedIndex")
+    if now in enabled:
+        delta = enabled.index(idx) - enabled.index(now)
+        for _ in range(abs(delta)):
+            await human.press("ArrowDown" if delta > 0 else "ArrowUp")
+            await asyncio.sleep(human.rng.uniform(0.05, 0.14))
+    if await locator.evaluate("el => el.selectedIndex") == idx:
+        return labels[idx]
+    if allow_js_fallback:
+        await locator.select_option(index=idx)
+        return labels[idx]
+    raise SelectError(f"could not select {labels[idx]!r} with real input")
+
+
+# --------------------------------------------------------------------- custom
+async def _select_custom(human: Human, locator, option: str, exact: bool, timeout: float, max_scrolls: int) -> str:
+    loop = asyncio.get_running_loop()
+    await human.click(locator)
+    deadline = loop.time() + timeout
+    typed = False
+    scrolls = 0
+    last_scroll_top = None
+    direction = 1
+
+    while loop.time() < deadline:
+        await asyncio.sleep(0.15)
+        state = await locator.evaluate(_FIND, {"want": option, "exact": exact})
+        found = state["found"]
+
+        if found and not found["inView"] and state["container"]:
+            await human.scroll_at(state["container"]["rect"], found["offset"])
+            await human.pause(0.15, 0.3)
+            continue
+        if found:
+            await human.pause(0.12, 0.35)  # reading time
+            await human.click_box(found["rect"])
+            await asyncio.sleep(0.25)
+            if await locator.evaluate(_VERIFY, option) or await locator.evaluate(_VERIFY, found["text"]):
+                return found["text"]
+            raise SelectError(f"clicked {found['text']!r} but the widget did not reflect the selection")
+
+        if state["editable"] and not typed:
+            # searchable/async combobox: type to filter, then wait for results
+            await human.type(None, option)
+            typed = True
+            await human.pause(0.5, 1.0)
+            continue
+
+        container = state["container"]
+        if container and scrolls < max_scrolls:
+            # virtualized or long list: scroll through it (reverse once at the end)
+            if last_scroll_top is not None and abs(container["scrollTop"] - last_scroll_top) < 1:
+                if direction == -1:
+                    break
+                direction = -1
+            last_scroll_top = container["scrollTop"]
+            await human.scroll_at(container["rect"], direction * container["clientHeight"] * human.rng.uniform(0.6, 0.9))
+            scrolls += 1
+            continue
+
+        if state["optionCount"] == 0 and loop.time() + 1 < deadline:
+            continue  # popup still opening / results still loading
+        break
+
+    raise SelectError(f"option {option!r} not found in dropdown")
+
+
+# ----------------------------------------------------------------------- entry
+async def smart_select(
+    human: Human,
+    locator,
+    option: str,
+    *,
+    exact: bool = False,
+    timeout: float = 10.0,
+    max_scrolls: int = 60,
+    allow_js_fallback: bool = False,
+) -> str:
+    """Select ``option`` in the dropdown at ``locator``. Returns the chosen label."""
+    await locator.wait_for(state="visible", timeout=timeout * 1000)
+    info = await locator.evaluate(_NATIVE_INFO)
+    if info is not None:
+        return await _select_native(human, locator, info, option, exact, allow_js_fallback)
+    return await _select_custom(human, locator, option, exact, timeout, max_scrolls)

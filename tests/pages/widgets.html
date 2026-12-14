@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>widgets</title>
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .row { margin: 18px 0; }
+  .pop { position: absolute; background: #fff; border: 1px solid #999; list-style: none; margin: 0; padding: 0; min-width: 180px; z-index: 10; }
+  .pop li { padding: 6px 10px; cursor: pointer; }
+  .pop li:hover { background: #def; }
+  #virt-box { position: absolute; height: 200px; width: 220px; overflow-y: auto; background: #fff; border: 1px solid #999; }
+  #virt-box .row-item { position: absolute; left: 0; right: 0; height: 30px; line-height: 30px; padding-left: 8px; }
+  .spacer { height: 1400px; }
+</style>
+</head>
+<body>
+<h1>Hard widgets</h1>
+
+<div class="row"><label>Native: <select id="country"></select></label></div>
+
+<div class="row"><button id="fruit" aria-haspopup="listbox" aria-expanded="false" aria-controls="fruit-list">Pick a fruit</button></div>
+
+<div class="row"><div id="virt" role="combobox" aria-expanded="false" tabindex="0" style="border:1px solid #999;width:200px;padding:6px">Pick an item</div></div>
+
+<div class="row"><input id="city" role="combobox" aria-controls="city-list" aria-autocomplete="list" placeholder="City"></div>
+
+<div class="row"><shadow-select id="shadow"></shadow-select></div>
+
+<div class="row"><input id="text" placeholder="type here"></div>
+
+<div class="spacer"></div>
+<button id="far">Far button</button>
+<div id="far-out"></div>
+
+<script>
+window.__events = [];
+for (const t of ['mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'wheel'])
+  document.addEventListener(t, e => __events.push({type: t, trusted: e.isTrusted, code: e.code || null}), true);
+
+// 1. native select
+const countries = ['Afghanistan','Albania','Algeria','Andorra','Angola','Argentina','Armenia','Australia','Austria','Azerbaijan','Bahamas','Bahrain','Bangladesh','Belarus','Belgium','Brazil','Bulgaria','Canada','Chile','China','Colombia','Croatia','Cuba','Cyprus','Denmark','Egypt','Estonia','Finland','France','Germany','Greece','Hungary','Iceland','India','Indonesia','Iran','Iraq','Ireland','Israel','Italy','Japan','Jordan','Kenya','Kuwait','Latvia','Lebanon','Malaysia','Mexico','Morocco','Nepal','Netherlands','Nigeria','Norway','Oman','Pakistan','Palau','Panama','Peru','Poland','Portugal','Qatar','Romania','Russia','Saudi Arabia','Spain','Sweden','Turkey','Ukraine','United Kingdom','United States'];
+const sel = document.getElementById('country');
+sel.add(new Option('Select…', ''));
+countries.forEach(c => sel.add(new Option(c, c.toLowerCase())));
+
+// 2. ARIA listbox rendered in a portal at <body> level
+const fruit = document.getElementById('fruit');
+fruit.addEventListener('click', () => {
+  let list = document.getElementById('fruit-list');
+  if (list) { list.remove(); fruit.setAttribute('aria-expanded', 'false'); return; }
+  list = document.createElement('ul');
+  list.id = 'fruit-list'; list.className = 'pop'; list.setAttribute('role', 'listbox');
+  const r = fruit.getBoundingClientRect();
+  list.style.left = (r.left + scrollX) + 'px'; list.style.top = (r.bottom + scrollY + 2) + 'px';
+  for (const f of ['Apple', 'Banana', 'Cherry', 'Dragon fruit', 'Elderberry']) {
+    const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = f;
+    li.addEventListener('click', () => { fruit.textContent = f; list.remove(); fruit.setAttribute('aria-expanded', 'false'); });
+    list.appendChild(li);
+  }
+  setTimeout(() => document.body.appendChild(list), 120);  // opens with a small delay
+  fruit.setAttribute('aria-expanded', 'true');
+});
+
+// 3. virtualized list: only visible rows exist in the DOM
+const virt = document.getElementById('virt');
+virt.addEventListener('click', () => {
+  if (document.getElementById('virt-box')) return;
+  const box = document.createElement('div'); box.id = 'virt-box'; box.setAttribute('role', 'listbox');
+  const r = virt.getBoundingClientRect();
+  box.style.left = (r.left + scrollX) + 'px'; box.style.top = (r.bottom + scrollY + 2) + 'px';
+  const inner = document.createElement('div'); inner.style.height = (1000 * 30) + 'px'; inner.style.position = 'relative';
+  box.appendChild(inner);
+  const render = () => {
+    inner.innerHTML = '';
+    const first = Math.floor(box.scrollTop / 30), last = Math.min(999, first + 8);
+    for (let i = first; i <= last; i++) {
+      const d = document.createElement('div'); d.className = 'row-item'; d.setAttribute('role', 'option');
+      d.textContent = 'Item ' + i; d.style.top = (i * 30) + 'px';
+      d.addEventListener('click', () => { virt.textContent = d.textContent; box.remove(); });
+      inner.appendChild(d);
+    }
+  };
+  box.addEventListener('scroll', render);
+  document.body.appendChild(box); render();
+});
+
+// 4. async searchable combobox: options only appear after typing
+const cities = ['Karachi', 'Lahore', 'Islamabad', 'London', 'Lagos', 'Lisbon', 'Los Angeles', 'Madrid'];
+const city = document.getElementById('city');
+let timer;
+city.addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    let list = document.getElementById('city-list');
+    if (!list) { list = document.createElement('ul'); list.id = 'city-list'; list.className = 'pop'; list.setAttribute('role', 'listbox'); document.body.appendChild(list); }
+    const r = city.getBoundingClientRect();
+    list.style.left = (r.left + scrollX) + 'px'; list.style.top = (r.bottom + scrollY + 2) + 'px';
+    list.innerHTML = '';
+    const q = city.value.toLowerCase();
+    for (const c of cities.filter(c => q && c.toLowerCase().includes(q))) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = c;
+      li.addEventListener('click', () => { city.value = c; list.remove(); });
+      list.appendChild(li);
+    }
+  }, 350);  // simulated network latency
+});
+
+// 5. dropdown inside an open shadow root
+customElements.define('shadow-select', class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({mode: 'open'});
+    root.innerHTML = `<style>ul{list-style:none;margin:0;padding:0;border:1px solid #999;width:160px}li{padding:6px}</style>
+      <button aria-controls="sl" aria-expanded="false">Pick a size</button><ul id="sl" role="listbox" hidden>
+      <li role="option">Small</li><li role="option">Medium</li><li role="option">Large</li></ul>`;
+    const btn = root.querySelector('button'), ul = root.querySelector('ul');
+    btn.addEventListener('click', () => { ul.hidden = !ul.hidden; });
+    ul.addEventListener('click', e => { if (e.target.matches('li')) { btn.textContent = e.target.textContent; ul.hidden = true; } });
+  }
+});
+
+document.getElementById('far').addEventListener('click', () => { document.getElementById('far-out').textContent = 'clicked'; });
+</script>
+</body>
+</html>

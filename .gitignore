@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+bench-results/
+bench/targets.txt
+.ghostium/
+src/ghostium/native/*.dll
+src/ghostium/native/*.lib
+src/ghostium/native/*.pdb

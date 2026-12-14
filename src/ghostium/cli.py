@@ -1,0 +1,114 @@
+﻿"""Command line: ``ghostium launch | bench | proxy check | geo``."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+
+async def _launch(a: argparse.Namespace) -> None:
+    from .browser import Ghostium
+
+    async with Ghostium(proxy=a.proxy, profile=a.profile, engine=a.engine, headless=False, coherence=not a.no_coherence) as gb:
+        if gb.geo:
+            print(f"exit IP {gb.geo.ip} ({gb.geo.country}, {gb.geo.timezone}) locale {gb.geo.locale}")
+        page = await gb.new_page()
+        if a.url:
+            await page.goto(a.url)
+        print("browser open: close the window or press Ctrl+C to quit")
+        closed = asyncio.Event()
+        gb.context.on("close", lambda *_: closed.set())
+        page.raw.on("close", lambda *_: closed.set() if not gb.context.pages else None)
+        await closed.wait()
+
+
+async def _bench(a: argparse.Namespace) -> None:
+    from .bench import run_bench
+
+    out = Path(a.out)
+    targets = None
+    if a.targets:
+        lines = Path(a.targets).read_text(encoding="utf-8").splitlines()
+        targets = [ln.strip() for ln in lines if ln.strip() and not ln.startswith("#")]
+    results = await run_bench(a.contenders.split(","), headless=a.headless, public=a.public, proxy=a.proxy, targets=targets, outdir=out)
+    print((out / "results.md").read_text(encoding="utf-8"))
+    for r in results:
+        if r.error:
+            print(f"[{r.name}] error: {r.error}", file=sys.stderr)
+    print(f"results written to {out.resolve()}")
+
+
+async def _proxy_check(a: argparse.Namespace) -> None:
+    from .geo import lookup_exit
+    from .proxy import ProxyForwarder, ProxyPool
+
+    pool = ProxyPool.from_file(a.target) if Path(a.target).is_file() else ProxyPool.from_list([a.target])
+    await pool.health_check()
+    for st in pool.proxies:
+        line = {"proxy": str(st.proxy), "healthy": st.healthy, "latency_s": round(st.last_latency, 2) if st.last_latency else None}
+        if st.healthy:
+            try:
+                async with ProxyForwarder(st.proxy.with_session()) as fwd:
+                    g = await lookup_exit(fwd.url)
+                line |= {"exit_ip": g.ip, "country": g.country, "timezone": g.timezone, "org": g.org}
+            except Exception as e:  # noqa: BLE001
+                line["geo_error"] = str(e)[:200]
+        print(json.dumps(line))
+
+
+async def _geo(a: argparse.Namespace) -> None:
+    from .geo import lookup_exit
+    from .proxy import Proxy, ProxyForwarder
+
+    if a.proxy:
+        async with ProxyForwarder(Proxy.parse(a.proxy).with_session()) as fwd:
+            g = await lookup_exit(fwd.url)
+    else:
+        g = await lookup_exit(None)
+    print(json.dumps(g.to_dict(), indent=2))
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="ghostium", description="Stealth browser automation")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("launch", help="open a stealth browser window")
+    s.add_argument("url", nargs="?")
+    s.add_argument("--proxy", help="proxy URL or path to a proxies file")
+    s.add_argument("--profile", help="persistent profile name")
+    s.add_argument("--engine", default="chrome", help="chrome | chromium | path to a Chromium-based build")
+    s.add_argument("--no-coherence", action="store_true", help="don't align timezone/locale to the exit IP")
+    s.set_defaults(fn=_launch)
+
+    s = sub.add_parser("bench", help="run StealthBench")
+    s.add_argument("--contenders", default="baseline,ghostium,patchright", help="comma list: baseline (real un-automated Chrome),ghostium,patchright,playwright")
+    s.add_argument("--public", action="store_true", help="also visit public detector sites (incl. TLS/H2 fingerprint, reCAPTCHA v3 score)")
+    s.add_argument("--targets", help="file with protected URLs you are allowed to test; reports challenge rate")
+    s.add_argument("--headless", action="store_true")
+    s.add_argument("--proxy")
+    s.add_argument("--out", default="bench-results")
+    s.set_defaults(fn=_bench)
+
+    s = sub.add_parser("proxy", help="proxy tools")
+    psub = s.add_subparsers(dest="pcmd", required=True)
+    c = psub.add_parser("check", help="health + exit geo for a proxy URL or a proxies file")
+    c.add_argument("target")
+    c.set_defaults(fn=_proxy_check)
+
+    s = sub.add_parser("geo", help="show the exit IP geo (optionally through a proxy)")
+    s.add_argument("--proxy")
+    s.set_defaults(fn=_geo)
+
+    a = p.parse_args(argv)
+    try:
+        asyncio.run(a.fn(a))
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

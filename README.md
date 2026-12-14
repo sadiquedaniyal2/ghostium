@@ -1,0 +1,131 @@
+# Ghostium
+
+**Stealth browser automation that behaves like a person, at the OS level.**
+
+Ghostium is an engine-agnostic stealth layer for Chromium-based browsers. Other tools
+patch a fingerprint and stop there. Ghostium also covers the layers that get
+automation caught:
+
+- **OS-level input.** Mouse, keyboard and scroll go through the real operating-system
+  input path (Windows `SendInput`, driven by a small C module with microsecond timing),
+  not just CDP.
+- **Human behavior models.** Fitts's-law timing, minimum-jerk velocity, corrective
+  sub-movements, tremor, keystroke dynamics and wheel or trackpad scrolling. Each
+  profile keeps a stable persona.
+- **Proxy integration.** HTTP, HTTPS and SOCKS5 with auth go through a local forwarder:
+  no auth popups, rotation without restarting the browser, sticky sessions, ban
+  cooldowns, health checks, and remote DNS by default.
+- **Coherence engine.** Timezone, locale and geolocation are set from the proxy's
+  real exit IP before the first page loads.
+- **Hard widgets that just work.** `page.human.select()` handles native selects, ARIA
+  comboboxes, portal-rendered menus, virtualized lists, async search boxes and Shadow
+  DOM, using real input, and verifies the result.
+- **Challenge handling.** It detects Cloudflare, Turnstile, reCAPTCHA, hCaptcha,
+  Arkose, GeeTest, AWS WAF, DataDome, PerimeterX, Akamai, Kasada and more. It waits
+  out automatic checks and hands visible puzzles to a person. Ghostium does not
+  solve CAPTCHAs.
+- **StealthBench.** A reproducible benchmark that compares every stack against
+  **real un-automated Chrome**, across fingerprint, network (JA4/HTTP2) and trust-score
+  tiers.
+
+Built on [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright) (leak-free
+Playwright) and works with stock Chrome or any Chromium stealth build
+(e.g. [Clearcote](https://github.com/clearcotelabs/clearcote-browser)). The full
+Playwright API stays available.
+
+> Status: pre-alpha (Phase 1). See [docs/DESIGN.md](docs/DESIGN.md) for the roadmap and
+> [docs/FINDINGS.md](docs/FINDINGS.md) for leaks we found in other stacks.
+
+## Install
+
+```bash
+pip install -e .            # from a clone
+python scripts/build_native.py   # optional: native C input module (needs `pip install ziglang`)
+```
+
+Requires Google Chrome installed (or pass `engine="path/to/chromium"`).
+
+## Quick start
+
+```python
+import asyncio
+from ghostium import Ghostium
+
+async def main():
+    async with Ghostium(proxy="socks5://user:pass@host:1080", profile="shop-1") as gb:
+        page = await gb.new_page()
+        await page.goto("https://example.com")           # waits out interstitials
+        await page.human.click("text=Sign in")
+        await page.human.type("#email", "me@example.com")
+        await page.human.select("#country", "Pakistan")   # any dropdown widget
+        await page.human.scroll_by(1200)
+        print(await page.title())                         # full Playwright API
+
+asyncio.run(main())
+```
+
+## Options (all optional)
+
+| Option | Default | Notes |
+|---|---|---|
+| `proxy` | None | URL, `"host:port:user:pass"`, a list, a proxies file, or a `ProxyPool`. `{session}` in the username gets a sticky session id |
+| `profile` | throwaway | Persistent identity: cookies, storage, persona, bound proxy, geo |
+| `engine` | `"chrome"` | `"chrome"`, `"chromium"`, `"msedge"`, or a path to any Chromium build |
+| `input` | `"auto"` | `"os"` (real OS input, Windows) or `"cdp"`. Auto uses OS when headful on Windows |
+| `navigate` | `"auto"` | `"address_bar"` (types the URL like a person, OS mode) or `"cdp"` |
+| `headless` | False | Headful is far less detectable |
+| `coherence` | True | Align timezone, locale and geolocation with the exit IP |
+| `handle_challenges` | True | After `goto()`, wait out checks and hand off visible puzzles |
+| `on_challenge` | log | `callback(kind, url)` when a person is needed (notify yourself) |
+| `persona` | random | `Persona(speed=…, wpm=…, hz=…, scroll_device=…)` |
+
+You can load everything from JSON with `Ghostium.from_config("config.json")`.
+
+> OS input mode moves the real cursor. Don't use the mouse or keyboard while a
+> session runs, or use `input="cdp"`.
+
+## Proxy pools
+
+```python
+from ghostium import Ghostium, ProxyPool
+
+pool = ProxyPool.from_file("proxies.txt", strategy="round_robin", sticky_ttl=1800)
+async with Ghostium(proxy=pool, profile="acct-7") as gb:   # sticky per profile
+    ...
+    await gb.rotate_proxy()   # new exit without restarting the browser
+```
+
+## CLI
+
+```bash
+ghostium launch https://example.com --proxy socks5://u:p@h:1080 --profile demo
+ghostium proxy check proxies.txt        # health, latency, exit IP, country, timezone
+ghostium geo --proxy http://u:p@h:8080
+ghostium bench --contenders baseline,ghostium,patchright,playwright --public
+ghostium bench --targets my-sites.txt   # challenge rate on sites you are allowed to test
+```
+
+## StealthBench
+
+`baseline` is real Chrome launched with no automation. Every other stack is judged
+against it.
+
+```
+| Probe             | baseline | ghostium | patchright | playwright |
+| webdriver         | ✅       | ✅       | ✅         | ❌         |
+| window_geometry   | ✅       | ✅       | ✅         | ✅         |
+| viewport (F-001)  | 917px    | 917px    | 861px      | n/a        |
+```
+
+The local probes are the floor. The tiers that matter are network, trust score,
+challenge rate on real targets, and behavior. See [docs/DESIGN.md §4](docs/DESIGN.md).
+
+## Responsible use
+
+Ghostium is for automation you are allowed to do: testing, research, accessibility,
+and data collection that respects site terms and the law. It deliberately does not
+include CAPTCHA solving, bulk account creation or credential tooling.
+
+## License
+
+Apache-2.0
