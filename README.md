@@ -15,8 +15,8 @@ automation caught:
 - **Proxy integration.** HTTP, HTTPS and SOCKS5 with auth go through a local forwarder:
   no auth popups, rotation without restarting the browser, sticky sessions, ban
   cooldowns, health checks, and remote DNS by default.
-- **Coherence engine.** Timezone, locale and geolocation are set from the proxy's
-  real exit IP before the first page loads.
+- **Coherence engine.** Timezone and geolocation are set from the proxy's real exit IP
+  before the first page loads (content language too, if you ask for it).
 - **Hard widgets that just work.** `page.human.select()` handles native selects, ARIA
   comboboxes, portal-rendered menus, virtualized lists, async search boxes and Shadow
   DOM, using real input, and verifies the result.
@@ -74,7 +74,8 @@ asyncio.run(main())
 | `input` | `"auto"` | `"os"` (real OS input, Windows) or `"cdp"`. Auto uses OS when headful on Windows |
 | `navigate` | `"auto"` | `"address_bar"` (types the URL like a person, OS mode) or `"cdp"` |
 | `headless` | False | Headful is far less detectable |
-| `coherence` | True | Align timezone, content language and geolocation with the exit IP (pages and workers alike; browser menus keep your language) |
+| `coherence` | True | Align timezone and geolocation with the exit IP |
+| `match_language` | False | Also use the exit country's content language (pages, workers and headers alike; menus keep yours). Off: the browser keeps its own language, so sites stay in English and text-based steps don't break. Or set `locale="de-DE"` |
 | `grant_geolocation` | False | Pre-allow location access. Off, the permission reads "prompt" as on a real fresh browser |
 | `handle_challenges` | True | After `goto()`, wait out checks and hand off visible puzzles |
 | `on_challenge` | log | `callback(kind, url)` when a person is needed (notify yourself) |

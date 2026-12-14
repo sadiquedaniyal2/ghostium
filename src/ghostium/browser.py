@@ -246,7 +246,11 @@ class Ghostium:
             Firefox-based browsers (Camoufox) are not supported yet.
         headless: headful is strongly preferred; headless is more detectable.
         input: "os" (real OS input, Windows), "cdp", or "auto" (os when headful on Windows).
-        coherence: align timezone/locale/geolocation with the proxy's exit IP.
+        coherence: align timezone and geolocation with the proxy's exit IP.
+        match_language: also switch the content language to the exit country's (e.g. de-DE
+            for a German IP). Off by default: English browsers are common everywhere, and
+            sites then serve their English pages, so text-based steps keep working.
+            ``locale="de-DE"`` sets a language explicitly.
         persona: override the behavior persona (default: random, stable per profile).
         navigate: "auto" (address bar in OS input mode, else CDP), "address_bar", or "cdp".
         handle_challenges: after goto() and before every human action, wait out
@@ -280,6 +284,7 @@ class Ghostium:
     rotate_on_block: bool = True
     timezone: str | None = None
     locale: str | None = None
+    match_language: bool = False
     grant_geolocation: bool = False
     proxy_country: str | None = None
     proxy_rotation: str = "sticky"
@@ -457,7 +462,7 @@ class Ghostium:
             launch["proxy"] = {"server": self._forwarder.url}
 
         tz = self.timezone or (self.geo.timezone if self.geo else None)
-        loc = self.locale or (self.geo.locale if self.geo else None)
+        loc = self.locale or (self.geo.locale if self.geo and self.match_language else None)
         if tz:
             launch["timezone_id"] = tz
         if loc:
