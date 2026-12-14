@@ -1,5 +1,6 @@
 """Integration tests in a real Chrome (headless, CDP input). Run: pytest -m browser"""
 
+import asyncio
 import contextlib
 import threading
 from functools import partial
@@ -203,3 +204,24 @@ async def test_pool_runs_items_across_separate_sessions(server):
     # separate profiles: each worker has its own storage
     by_worker = {r.worker: r.value[1] for r in res if r.ok}
     assert by_worker[0] != by_worker[1]
+
+
+async def test_network_capture_leaves_no_cdp_marks(server):
+    """Listening to responses and reading bodies must not trip the Runtime-domain console check."""
+    bodies = []
+
+    async def on_response(resp):
+        if resp.url.endswith(".json") or ".json?" in resp.url:
+            bodies.append(await resp.json())
+
+    async with Ghostium(headless=True, coherence=False, handle_challenges=False) as gb:
+        page = await gb.new_page()
+        page.raw.on("response", on_response)
+        await page.goto(server + "/cdp-detect.html")
+        await asyncio.sleep(2)
+        hits = await page.evaluate("() => window.__hits", isolated_context=False)
+    # F-008: Error.message/name, RegExp, Date, Function and toStringTag getters also fire in plain
+    # Chrome with no debugger (Chrome formats console messages itself), so they are no signal.
+    # The CDP-only ones (Error.stack serialization, Proxy previews) must stay silent.
+    assert not any(k.startswith(("error.stack", "proxy")) for k in hits), hits
+    assert len(bodies) == 2 and bodies[0]["source"] == "api"

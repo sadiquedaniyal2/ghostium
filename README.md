@@ -6,9 +6,9 @@ Ghostium is an engine-agnostic stealth layer for Chromium-based browsers. Other 
 patch a fingerprint and stop there. Ghostium also covers the layers that get
 automation caught:
 
-- **OS-level input.** Mouse, keyboard and scroll go through the real operating-system
-  input path (Windows `SendInput`, driven by a small C module with microsecond timing),
-  not just CDP.
+- **Two input paths.** By default, trusted CDP events go straight into the tab, so your own
+  mouse and keyboard stay free. Opt in to real operating-system input (Windows
+  `SendInput` via a small C module with microsecond timing, or XTest on Linux).
 - **Human behavior models.** Fitts's-law timing, minimum-jerk velocity, corrective
   sub-movements, tremor, keystroke dynamics and wheel or trackpad scrolling. Each
   profile keeps a stable persona.
@@ -75,7 +75,7 @@ asyncio.run(main())
 | `proxy` | None | URL, `"host:port:user:pass"`, a list, a proxies file, or a `ProxyPool`. `{session}` in the username gets a sticky session id |
 | `profile` | throwaway | Persistent identity: cookies, storage, persona, bound proxy, geo |
 | `engine` | `"chrome"` | `"chrome"`, `"chromium"`, `"msedge"`, `"brave"`, or a path to any Chromium build |
-| `input` | `"auto"` | `"os"` (real OS input, Windows) or `"cdp"`. Auto uses OS when headful on Windows |
+| `input` | `"auto"` | Auto = `"cdp"`: trusted events straight into the tab, your mouse and keyboard stay free. `"os"`: real OS input (moves your actual cursor). Auto picks OS only on a private Linux virtual display |
 | `navigate` | `"auto"` | `"address_bar"` (types the URL like a person, OS mode) or `"cdp"` |
 | `headless` | False | Headful is far less detectable |
 | `coherence` | True | Align timezone and geolocation with the exit IP |
@@ -87,8 +87,8 @@ asyncio.run(main())
 
 You can load everything from JSON with `Ghostium.from_config("config.json")`.
 
-> OS input mode moves the real cursor. Don't use the mouse or keyboard while a
-> session runs, or use `input="cdp"`.
+> With `input="os"` the real cursor moves. Don't use the mouse or keyboard while a
+> session runs. The default `cdp` mode never touches them.
 
 ## Learned behavior (train on your own movement)
 
@@ -280,6 +280,7 @@ challenge rate on real targets, and behavior. See [docs/DESIGN.md §4](docs/DESI
 ## Examples
 
 See [examples/](examples/): quick start, proxy pools, dropdowns, challenge handoff, and
+`examples/06_capture_requests.py` reads a site's own API responses (no page-visible trace, F-008), and
 `python examples/05_watch_it_work.py`: a live demo page that draws the mouse path and shows
 typing rhythm and trusted-event counts while Ghostium fills in a form (React dropdowns included).
 

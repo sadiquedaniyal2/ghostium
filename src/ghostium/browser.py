@@ -245,7 +245,8 @@ class Ghostium:
             "chromium" (bundled), or a path to any Chromium-based build (e.g. Clearcote).
             Firefox-based browsers (Camoufox) are not supported yet.
         headless: headful is strongly preferred; headless is more detectable.
-        input: "os" (real OS input, Windows), "cdp", or "auto" (os when headful on Windows).
+        input: "cdp" (default via "auto": your mouse and keyboard stay free), or "os" (real OS
+            input: moves the actual cursor; used automatically only on a private virtual display).
         coherence: align timezone and geolocation with the proxy's exit IP.
         match_language: also switch the content language to the exit country's (e.g. de-DE
             for a German IP). Off by default: English browsers are common everywhere, and
@@ -330,9 +331,10 @@ class Ghostium:
     def _resolve_input(self) -> str:
         if self.input != "auto":
             return self.input
-        if self.headless:
-            return "cdp"
-        if sys.platform == "win32" or (sys.platform.startswith("linux") and self._display_name):
+        # Your own mouse and keyboard are never taken over by default: CDP input reaches the
+        # page as trusted events with the same fields as hardware input (F-004). OS input is
+        # used automatically only on a private virtual display, whose cursor is nobody's.
+        if self._vdisplay is not None and not self.headless:
             return "os"
         return "cdp"
 

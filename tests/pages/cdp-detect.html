@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>cdp detect</title></head><body>
+<pre id="out">checking...</pre>
+<script>
+// Ways a page can notice a CDP client with the Runtime domain enabled: it builds
+// previews of console arguments, which runs code the page planted in them.
+window.__hits = {};
+const hit = k => { window.__hits[k] = true; };
+function probe() {
+  const e1 = new Error(); Object.defineProperty(e1, 'stack', { configurable: false, get() { hit('error.stack/debug'); return ''; } }); console.debug(e1);
+  const e2 = new Error(); Object.defineProperty(e2, 'stack', { get() { hit('error.stack/log'); return ''; } }); console.log(e2);
+  const e3 = new Error('x'); Object.defineProperty(e3, 'message', { get() { hit('error.message'); return 'x'; } }); console.log(e3);
+  const e4 = new Error('x'); Object.defineProperty(e4, 'name', { get() { hit('error.name'); return 'Error'; } }); console.log(e4);
+  console.log(new Proxy({}, { ownKeys() { hit('proxy.ownKeys'); return []; }, get(t, k) { hit('proxy.get'); return undefined; } }));
+  const re = /x/; Object.defineProperty(re, 'source', { get() { hit('regexp.source'); return 'x'; } }); console.log(re);
+  const d = new Date(); d.toString = () => { hit('date.toString'); return ''; }; console.log(d);
+  const f = () => 1; f.toString = () => { hit('fn.toString'); return ''; }; console.log(f);
+  console.log({ get [Symbol.toStringTag]() { hit('toStringTag'); return 'X'; } });
+  console.table([{ get a() { hit('table.getter'); return 1; } }]);
+}
+setInterval(probe, 100);
+window.__cdp = () => Object.keys(window.__hits).length > 0;
+fetch('data.json').then(r => r.json()).then(d => { window.__data = d; });
+setTimeout(() => fetch('data.json?second=1'), 400);
+setTimeout(() => { document.getElementById('out').textContent = 'HITS=' + JSON.stringify(window.__hits); fetch('report?' + encodeURIComponent(JSON.stringify(window.__hits))).catch(() => {}); }, 1500);
+</script>
+</body></html>

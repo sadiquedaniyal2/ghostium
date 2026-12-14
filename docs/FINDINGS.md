@@ -117,3 +117,33 @@ A related change: the spoofed geolocation is no longer pre-granted. On a fresh
 profile, `permissions.query({name:'geolocation'})` used to return `granted`;
 it now returns `prompt`, as it does for real new visitors. Pass
 `grant_geolocation=True` to restore the old behaviour.
+
+## F-008: CDP "console serialization" checks give no signal in Chrome 158, and request capture is invisible
+
+The best-known CDP check works like this. A page logs an object with a tripwire
+getter (`Error.stack`, a Proxy, `toString`), on the idea that only a CDP client
+with the `Runtime` domain enabled builds previews of console arguments and so
+trips it. `tests/pages/cdp-detect.html` runs ten variants every 100 ms and
+reports which ones fired. Results, headed:
+
+| Run | Fired |
+|---|---|
+| Plain Chrome, no debugger attached | Error.message, Error.name, RegExp.source, Date.toString, Function.toString, toStringTag |
+| Plain Playwright | the same six |
+| Ghostium, while capturing every response and reading bodies | the same six |
+
+Those six fire without any debugger, because Chrome formats console messages
+itself, so a site using them would flag every real visitor. The CDP-only
+variants (`Error.stack` serialization, Proxy previews) fired for none of the
+three, including plain Playwright. On these checks Ghostium cannot be told
+apart from plain Chrome.
+
+Request and response capture (`page.raw.on("response")` plus `resp.json()`)
+uses the Network domain, which the driver already keeps on, so listening adds no
+page-visible signal. Rewriting traffic is different: `page.route` turns on
+request interception, which changes caching and service-worker behaviour.
+Ghostium's examples only read.
+
+Given F-004 (CDP input events match hardware input field for field) and this
+result, input now defaults to CDP. The user's own mouse and keyboard stay free,
+and OS input is opt-in (`input="os"`).
