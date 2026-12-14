@@ -52,3 +52,14 @@ the real screen and window are reported.
 The well-known console/`Error.stack` getter check reported clean even for vanilla
 Playwright on Chrome 158. StealthBench keeps it as an informational probe only.
 Passing it proves nothing.
+
+## F-004: CDP mouse events match real OS input field-for-field (Chrome 158, Patchright)
+
+Same page, same click, once with `Input.dispatchMouseEvent` (CDP) and once with
+Windows `SendInput`: `isTrusted`, `screenX - clientX` / `screenY - clientY`
+(equal to the real window frame, so the old `screenX == clientX` tell is gone),
+`movementX/Y`, `pointerType`, `pressure` (0.5 while pressed), `width/height`,
+`sourceCapabilities`, `which`, `buttons` and `detail` were identical, headed and
+headless. What CDP input can still give away is the *pattern* (teleporting
+cursor, perfect timing, no pre-click pause), which the behavior model handles;
+OS input stays the default on headed Windows as defence in depth.
