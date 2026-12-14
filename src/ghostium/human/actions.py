@@ -8,7 +8,7 @@ from typing import Any
 
 from .backends import InputBackend, make_backend
 from .keyboard import plan_scroll, plan_typing
-from .mouse import landing_point, trajectory
+from .mouse import Point, landing_point, trajectory
 from .persona import Persona
 
 
@@ -19,13 +19,22 @@ class Human:
     ``.select("#country", "Pakistan")``.
     """
 
-    def __init__(self, page, *, input: str = "cdp", persona: Persona | None = None, seed: int | None = None) -> None:
+    def __init__(self, page, *, input: str = "cdp", persona: Persona | None = None, seed: int | None = None,
+                 mouse_model: str = "auto", display: str | None = None) -> None:
+        """``mouse_model``: "auto" (learned if trained, else rules), "learned", or "rules"."""
         self.page = page
-        self.backend: InputBackend = make_backend(page, input)
+        self.backend: InputBackend = make_backend(page, input, display)
         self.persona = persona or Persona()
         self.rng = random.Random(seed)
         self.pos: tuple[float, float] | None = None
         self._lock = asyncio.Lock()
+        self.learned = None
+        if mouse_model in ("auto", "learned"):
+            from .learned import load_default
+
+            self.learned = load_default()
+            if self.learned is None and mouse_model == "learned":
+                raise RuntimeError("no trained mouse model found (run: ghostium record, then ghostium train)")
 
     # -------------------------------------------------------------- helpers
     def _locator(self, target: Any):
@@ -46,7 +55,11 @@ class Human:
         if self.pos is None:
             w, h = await self._viewport()
             self.pos = (self.rng.uniform(0.3, 0.7) * w, self.rng.uniform(0.3, 0.7) * h)
-        pts = trajectory(self.pos, (x, y), target_width=target_width, persona=self.persona, rng=self.rng)
+        if self.learned is not None:
+            raw = self.learned.trajectory(self.pos, (x, y), target_width=target_width, hz=self.persona.hz, speed=self.persona.speed)
+            pts = [Point(px, py, pt) for px, py, pt in raw]
+        else:
+            pts = trajectory(self.pos, (x, y), target_width=target_width, persona=self.persona, rng=self.rng)
         await self.backend.play_path(pts)
         self.pos = (x, y)
 

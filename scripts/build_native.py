@@ -11,8 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
+    if sys.platform.startswith("linux"):
+        out = ROOT / "src" / "ghostium" / "native" / "libghostinput_x11.so"
+        cmd = ["gcc", "-O2", "-shared", "-fPIC", "-o", str(out), str(ROOT / "native" / "linux" / "ghostinput_x11.c"), "-lX11", "-lXtst"]
+        print(" ".join(cmd), "\n(needs: sudo apt install gcc libx11-dev libxtst-dev)")
+        return subprocess.call(cmd)
     if sys.platform != "win32":
-        print("Only the Windows module exists so far (Linux XTest backend is Phase 3).")
+        print("no native module for this platform yet; the ctypes fallback is used")
         return 0
     out = ROOT / "src" / "ghostium" / "native" / "ghostinput.dll"
     cmd = [

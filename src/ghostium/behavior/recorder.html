@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ghostium behavior recorder</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 15px system-ui, sans-serif; background: #f6f7f9; color: #222; user-select: none; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; padding: 10px 16px; background: #222; color: #fff; display: flex; gap: 20px; align-items: center; z-index: 5; }
+  #bar b { color: #8fd; }
+  #arena { position: absolute; top: 48px; left: 0; right: 0; bottom: 0; }
+  .t { position: absolute; background: #3b82f6; border-radius: 6px; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; cursor: pointer; }
+  #typing { display: none; position: absolute; top: 120px; left: 50%; transform: translateX(-50%); width: 640px; text-align: center; }
+  #phrase { font-size: 22px; margin-bottom: 16px; user-select: none; }
+  #inp { font-size: 20px; width: 100%; padding: 8px; }
+  #done { display: none; position: absolute; top: 160px; width: 100%; text-align: center; font-size: 22px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span>Ghostium recorder: <b id="stage">click the blue targets</b></span>
+  <span id="count"></span>
+  <span style="margin-left:auto;opacity:.7">Only movements on this page are recorded, saved on your computer.</span>
+</div>
+<div id="arena"></div>
+<div id="typing"><div id="phrase"></div><input id="inp" autocomplete="off" spellcheck="false"></div>
+<div id="done">Thanks! Session saved. You can close this tab or reload for another round.</div>
+<script>
+const CLICKS = 150, PHRASES = [
+  'the quick brown fox jumps over the lazy dog', 'please send the report by friday afternoon',
+  'my password manager remembers everything for me', 'Hello World! It is 2026 and robots type too.',
+  'search for cheap flights to london in march', 'shipping address: 42 Main Street, Springfield',
+  'can you check the order status for #10482?', 'weather tomorrow looks sunny with light winds',
+];
+const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+let buf = [], clicks = 0, target = null;
+const t0 = performance.now();
+const now = () => +(performance.now() - t0).toFixed(2);
+const push = e => { buf.push(e); if (buf.length >= 400) flush(); };
+async function flush(final = false) {
+  if (!buf.length && !final) return;
+  const batch = buf; buf = [];
+  const body = JSON.stringify({session, final, dpr: devicePixelRatio, screen: [screen.width, screen.height], events: batch});
+  try { await fetch('/save', {method: 'POST', body, keepalive: true}); } catch (_) { buf = batch.concat(buf); }
+}
+addEventListener('pointermove', e => {
+  const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const c of (list.length ? list : [e])) push({k: 'm', x: +c.clientX.toFixed(2), y: +c.clientY.toFixed(2), t: +(c.timeStamp - t0).toFixed(2), p: c.pointerType});
+});
+addEventListener('pointerdown', e => push({k: 'd', x: e.clientX, y: e.clientY, t: now(), b: e.button}));
+addEventListener('pointerup', e => push({k: 'u', x: e.clientX, y: e.clientY, t: now(), b: e.button}));
+addEventListener('wheel', e => push({k: 'w', dy: e.deltaY, dx: e.deltaX, mode: e.deltaMode, t: now()}), {passive: true});
+
+const arena = document.getElementById('arena');
+function spawn() {
+  const w = [14, 20, 28, 40, 60, 90, 140][Math.floor(Math.random() * 7)];
+  const h = Math.random() < 0.5 ? w : Math.max(14, Math.round(w * (0.3 + Math.random() * 0.5)));
+  const r = arena.getBoundingClientRect();
+  const x = 10 + Math.random() * (r.width - w - 20), y = 10 + Math.random() * (r.height - h - 20);
+  target = document.createElement('div'); target.className = 't';
+  Object.assign(target.style, {left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px'});
+  arena.appendChild(target);
+  const rect = target.getBoundingClientRect();
+  push({k: 'target', x: rect.x, y: rect.y, w: rect.width, h: rect.height, t: now()});
+  target.addEventListener('pointerdown', () => {
+    push({k: 'hit', t: now()});
+    target.remove(); clicks++;
+    document.getElementById('count').textContent = clicks + ' / ' + CLICKS;
+    if (clicks < CLICKS) setTimeout(spawn, 120 + Math.random() * 400); else startTyping();
+  });
+}
+let pi = 0;
+function startTyping() {
+  document.getElementById('stage').textContent = 'type each sentence, then press Enter';
+  document.getElementById('count').textContent = '';
+  document.getElementById('typing').style.display = 'block';
+  const inp = document.getElementById('inp');
+  document.getElementById('phrase').textContent = PHRASES[0];
+  inp.focus();
+  inp.addEventListener('keydown', e => {
+    push({k: 'kd', code: e.code, key: e.key.length === 1 ? e.key : e.key, t: +(e.timeStamp - t0).toFixed(2), r: e.repeat});
+    if (e.key === 'Enter') {
+      e.preventDefault(); inp.value = ''; pi++;
+      if (pi < PHRASES.length) document.getElementById('phrase').textContent = PHRASES[pi];
+      else { document.getElementById('typing').style.display = 'none'; document.getElementById('done').style.display = 'block'; document.getElementById('stage').textContent = 'done'; flush(true); }
+    }
+  });
+  inp.addEventListener('keyup', e => push({k: 'ku', code: e.code, t: +(e.timeStamp - t0).toFixed(2)}));
+}
+document.getElementById('count').textContent = '0 / ' + CLICKS;
+spawn();
+setInterval(flush, 3000);
+addEventListener('pagehide', () => flush(true));
+</script>
+</body>
+</html>

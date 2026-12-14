@@ -40,10 +40,16 @@ class CDPBackend:
     async def prepare(self) -> None:
         return None
 
+    MAX_HZ = 500  # one CDP round-trip per event: higher rates aren't reliable
+
     async def play_path(self, points: list[Point]) -> None:
         loop = asyncio.get_running_loop()
         start = loop.time()
-        for p in points:
+        last_t = -1.0
+        for i, p in enumerate(points):
+            if i + 1 < len(points) and p.t - last_t < 1.0 / self.MAX_HZ:
+                continue  # thin high-rate paths; always keep the final point
+            last_t = p.t
             delay = start + p.t - loop.time()
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -164,9 +170,90 @@ class OSBackend:
                     self.win.key(mvk, False, False)
 
 
-def make_backend(page, mode: str) -> InputBackend:
+_X11_NAMED = {
+    "Enter": 0xFF0D, "Backspace": 0xFF08, "Tab": 0xFF09, "Escape": 0xFF1B, "ArrowLeft": 0xFF51, "ArrowUp": 0xFF52,
+    "ArrowRight": 0xFF53, "ArrowDown": 0xFF54, "Home": 0xFF50, "End": 0xFF57, "PageUp": 0xFF55, "PageDown": 0xFF56,
+    "Delete": 0xFFFF, "Shift": 0xFFE1, "Control": 0xFFE3, "Alt": 0xFFE9, "Meta": 0xFFEB,
+}
+
+
+class X11Backend:
+    """Linux: real X server input (XTest) into the session's own display (e.g. a private Xvfb)."""
+
+    name = "os"
+    WHEEL_PX = 53.0  # Chrome on X11 scrolls ~53 px per wheel click
+
+    def __init__(self, page, display: str) -> None:
+        from ..native import X11Input
+
+        self.page = page
+        self.x = X11Input(display)
+        self.origin = (0.0, 0.0)
+        self.scale = 1.0
+
+    async def prepare(self) -> None:
+        session = await self.page.context.new_cdp_session(self.page)
+        try:
+            b = (await session.send("Browser.getWindowForTarget"))["bounds"]
+        finally:
+            await session.detach()
+        m = await self.page.evaluate("() => [outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]")
+        ow, oh, iw, ih, dpr = m
+        self.scale = float(dpr)
+        self.origin = ((b["left"] + (ow - iw) / 2) * self.scale, (b["top"] + (oh - ih)) * self.scale)
+        await self.page.bring_to_front()
+
+    async def play_path(self, points: list[Point]) -> None:
+        phys: list[tuple[int, int, float]] = []
+        for p in points:
+            sx, sy = round(self.origin[0] + p.x * self.scale), round(self.origin[1] + p.y * self.scale)
+            if phys and phys[-1][:2] == (sx, sy):
+                continue
+            phys.append((sx, sy, p.t))
+        if phys:
+            await asyncio.to_thread(self.x.path, phys)
+
+    async def button(self, button: str, down: bool) -> None:
+        self.x.button({"left": 1, "middle": 2, "right": 3}[button], down)
+
+    async def wheel(self, delta_y: float, delta_x: float = 0.0) -> None:
+        for delta, neg, pos in ((delta_y, 4, 5), (delta_x, 6, 7)):
+            for _ in range(max(1, round(abs(delta) / self.WHEEL_PX)) if delta else 0):
+                b = pos if delta > 0 else neg
+                self.x.button(b, True)
+                self.x.button(b, False)
+
+    async def key(self, key: str, down: bool) -> None:
+        if key in _X11_NAMED:
+            self.x.keysym(_X11_NAMED[key], down)
+            return
+        if key in US_LAYOUT:
+            code, shift = US_LAYOUT[key]
+            # press the unshifted key of the same physical key, plus Shift if needed
+            base = next(c for c, (cd, s) in US_LAYOUT.items() if cd == code and not s)
+            sym = ord(base)
+        else:  # outside the US layout: X11 Unicode keysym
+            shift, sym = False, 0x01000000 + ord(key)
+        if down:
+            if shift:
+                self.x.keysym(0xFFE1, True)
+            self.x.keysym(sym, True)
+        else:
+            self.x.keysym(sym, False)
+            if shift:
+                self.x.keysym(0xFFE1, False)
+
+
+def make_backend(page, mode: str, display: str | None = None) -> InputBackend:
     if mode == "cdp":
         return CDPBackend(page)
     if mode == "os":
+        if sys.platform.startswith("linux"):
+            import os
+
+            disp = display or os.environ.get("DISPLAY")
+            if not disp:
+                raise OSError("OS input on Linux needs an X display (use display='virtual')")
+            return X11Backend(page, disp)
         return OSBackend(page)
     raise ValueError(f"unknown input mode {mode!r} (use 'os' or 'cdp')")

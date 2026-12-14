@@ -166,6 +166,79 @@ class CtypesWinInput(WinInput):
         return p.x, p.y
 
 
+# ------------------------------------------------------------------- Linux X11
+class X11Input:
+    """OS-level input into one X display via XTest (native C lib, ctypes fallback)."""
+
+    def __init__(self, display: str) -> None:
+        self.display = display
+        so = Path(os.environ.get("GHOSTIUM_NATIVE_X11", Path(__file__).with_name("libghostinput_x11.so")))
+        self.native = so.exists()
+        self.abort = ctypes.c_int(0)
+        if self.native:
+            lib = ctypes.CDLL(str(so))
+            lib.gi_open.restype = ctypes.c_void_p
+            lib.gi_open.argtypes = [ctypes.c_char_p]
+            lib.gi_mouse_path.argtypes = [ctypes.c_void_p, ctypes.POINTER(_GiPoint), ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+            lib.gi_button.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int]
+            lib.gi_keysym.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int]
+            lib.gi_cursor_pos.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+            self._lib = lib
+            self._h = lib.gi_open(display.encode())
+        else:
+            import ctypes.util
+
+            self._x = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+            self._xt = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
+            self._x.XOpenDisplay.restype = ctypes.c_void_p
+            self._x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            self._x.XFlush.argtypes = [ctypes.c_void_p]
+            self._x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            self._x.XKeysymToKeycode.restype = ctypes.c_ubyte
+            self._xt.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+            self._xt.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+            self._xt.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+            self._h = self._x.XOpenDisplay(display.encode())
+        if not self._h:
+            raise OSError(f"cannot open X display {display} (is Xvfb running and XTest available?)")
+
+    def path(self, points):
+        if self.native:
+            arr = (_GiPoint * len(points))(*[_GiPoint(int(x), int(y), float(t)) for x, y, t in points])
+            self.abort.value = 0
+            return self._lib.gi_mouse_path(self._h, arr, len(points), ctypes.byref(self.abort))
+        start = time.perf_counter()
+        for x, y, t in points:
+            while (rem := start + t - time.perf_counter()) > 0:
+                time.sleep(rem - 0.0005) if rem > 0.001 else None
+            self._xt.XTestFakeMotionEvent(self._h, -1, int(x), int(y), 0)
+            self._x.XFlush(self._h)
+        return len(points)
+
+    def button(self, button: int, down: bool) -> None:
+        if self.native:
+            self._lib.gi_button(self._h, button, int(down))
+        else:
+            self._xt.XTestFakeButtonEvent(self._h, button, int(down), 0)
+            self._x.XFlush(self._h)
+
+    def keysym(self, keysym: int, down: bool) -> None:
+        if self.native:
+            self._lib.gi_keysym(self._h, keysym, int(down))
+        else:
+            kc = self._x.XKeysymToKeycode(self._h, keysym)
+            if kc:
+                self._xt.XTestFakeKeyEvent(self._h, kc, int(down), 0)
+                self._x.XFlush(self._h)
+
+    def cursor_pos(self) -> tuple[int, int]:
+        if self.native:
+            x, y = ctypes.c_int(), ctypes.c_int()
+            self._lib.gi_cursor_pos(self._h, ctypes.byref(x), ctypes.byref(y))
+            return x.value, y.value
+        return (0, 0)
+
+
 _instance: WinInput | None = None
 
 

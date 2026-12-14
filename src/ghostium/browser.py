@@ -144,6 +144,7 @@ class Ghostium:
     persona: Persona | None = None
     engine: str = "chrome"
     headless: bool = False
+    display: str | None = None
     input: str = "auto"
     coherence: bool = True
     navigate: str = "auto"
@@ -163,6 +164,7 @@ class Ghostium:
     _upstream: Proxy | None = field(default=None, init=False, repr=False)
     _profile: Profile | None = field(default=None, init=False, repr=False)
     _tmpdir: str | None = field(default=None, init=False, repr=False)
+    _vdisplay: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         # ergonomic proxy inputs: a list of URLs, or a path to a proxies file
@@ -191,7 +193,19 @@ class Ghostium:
     def _resolve_input(self) -> str:
         if self.input != "auto":
             return self.input
-        return "os" if (sys.platform == "win32" and not self.headless) else "cdp"
+        if self.headless:
+            return "cdp"
+        if sys.platform == "win32" or (sys.platform.startswith("linux") and self._display_name):
+            return "os"
+        return "cdp"
+
+    @property
+    def _display_name(self) -> str | None:
+        if self._vdisplay is not None:
+            return self._vdisplay.name
+        if self.display and self.display != "virtual":
+            return self.display
+        return None
 
     def _pick_upstream(self) -> Proxy | None:
         if self.proxy is None:
@@ -264,6 +278,17 @@ class Ghostium:
             launch["geolocation"] = g
             launch["permissions"] = ["geolocation"]
 
+        if self.display == "virtual":
+            from .display import VirtualDisplay
+
+            self._vdisplay = VirtualDisplay().start()
+            w, h = self._vdisplay.size
+            launch["args"] += ["--start-maximized", f"--window-size={w},{h}", "--window-position=0,0"]
+        if self._display_name:
+            import os
+
+            launch["env"] = {**os.environ, "DISPLAY": self._display_name}
+
         self._pw = await async_playwright().start()
         self.context = await self._pw.chromium.launch_persistent_context(**launch)
         return self
@@ -278,13 +303,17 @@ class Ghostium:
         if self._forwarder is not None:
             await self._forwarder.stop()
             self._forwarder = None
+        if self._vdisplay is not None:
+            self._vdisplay.stop()
+            self._vdisplay = None
         if self._tmpdir:
             shutil.rmtree(self._tmpdir, ignore_errors=True)
             self._tmpdir = None
 
     # ---------------------------------------------------------------- pages
     def wrap(self, page) -> GhostPage:
-        return GhostPage(page, Human(page, input=self._resolve_input(), persona=self.persona), self)
+        human = Human(page, input=self._resolve_input(), persona=self.persona, display=self._display_name)
+        return GhostPage(page, human, self)
 
     async def new_page(self) -> GhostPage:
         # Always use a fresh tab: on the launch tab's first navigation Chrome reports

@@ -13,7 +13,7 @@ class Persona:
     precision: float = 1.0       # landing precision (>1 = tighter around target centre)
     undershoot_rate: float = 0.65  # chance a long move ends with a corrective sub-movement
     tremor_px: float = 0.45      # physiological tremor amplitude (CSS px)
-    hz: int = 60                 # pointer event rate, should match display refresh
+    hz: int = 125                # mouse report (polling) rate: pages see every report via getCoalescedEvents()
     wpm: float = 55.0            # typing speed
     typo_rate: float = 0.0       # probability per char of a corrected typo (off by default)
     scroll_device: Literal["wheel", "trackpad"] = "wheel"
@@ -26,7 +26,8 @@ class Persona:
             precision=round(r.uniform(0.8, 1.3), 3),
             undershoot_rate=round(r.uniform(0.5, 0.8), 3),
             tremor_px=round(r.uniform(0.25, 0.7), 3),
-            hz=r.choice([60, 60, 60, 75, 144]),
+            # office mice report at 125 Hz; gaming mice 500–1000 Hz, some 2–8 kHz
+            hz=r.choices([125, 250, 500, 1000, 2000, 4000, 8000], weights=[45, 8, 15, 25, 3, 2, 2])[0],
             wpm=round(r.uniform(38, 80), 1),
             typo_rate=0.0,
             scroll_device=r.choice(["wheel", "wheel", "trackpad"]),

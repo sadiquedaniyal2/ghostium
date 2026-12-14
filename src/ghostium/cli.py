@@ -71,6 +71,25 @@ async def _geo(a: argparse.Namespace) -> None:
     print(json.dumps(g.to_dict(), indent=2))
 
 
+async def _record(a: argparse.Namespace) -> None:
+    from .behavior.recorder import run_recorder
+
+    await asyncio.to_thread(run_recorder, open_browser=not a.no_browser)
+
+
+async def _train(a: argparse.Namespace) -> None:
+    from .behavior.train import train
+
+    res = await asyncio.to_thread(train, epochs=a.epochs)
+    print(json.dumps(res, indent=2))
+
+
+async def _eval_behavior(a: argparse.Namespace) -> None:
+    from .behavior.train import evaluate
+
+    print(json.dumps(await asyncio.to_thread(evaluate), indent=2))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ghostium", description="Stealth browser automation")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -97,6 +116,17 @@ def main(argv: list[str] | None = None) -> int:
     c = psub.add_parser("check", help="health + exit geo for a proxy URL or a proxies file")
     c.add_argument("target")
     c.set_defaults(fn=_proxy_check)
+
+    s = sub.add_parser("record", help="record your own mouse/typing behavior (training data)")
+    s.add_argument("--no-browser", action="store_true", help="print the URL instead of opening it")
+    s.set_defaults(fn=_record)
+
+    s = sub.add_parser("train", help="train the learned mouse model on recorded data (GPU if available)")
+    s.add_argument("--epochs", type=int, default=400)
+    s.set_defaults(fn=_train)
+
+    s = sub.add_parser("eval-behavior", help="detector AUC: human vs rule-based vs learned movement")
+    s.set_defaults(fn=_eval_behavior)
 
     s = sub.add_parser("geo", help="show the exit IP geo (optionally through a proxy)")
     s.add_argument("--proxy")

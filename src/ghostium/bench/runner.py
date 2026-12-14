@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -70,19 +71,69 @@ async def _run_target(page, url: str) -> dict:
 
 REPORTS: dict[str, dict] = {}
 
+# Self-hosted reCAPTCHA v3 scoring: create a v3 key at google.com/recaptcha/admin
+# with domains "localhost" and "127.0.0.1", then set these env vars.
+RECAPTCHA_SITE_KEY = os.environ.get("GHOSTIUM_RECAPTCHA_SITE_KEY")
+RECAPTCHA_SECRET = os.environ.get("GHOSTIUM_RECAPTCHA_SECRET")
+
+_RECAPTCHA_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>score</title>
+<script src="https://www.google.com/recaptcha/api.js?render=%(key)s"></script></head>
+<body><h1>reCAPTCHA v3 score</h1><pre id="out">waiting</pre><script>
+grecaptcha.ready(() => setTimeout(async () => {
+  const token = await grecaptcha.execute('%(key)s', {action: 'bench'});
+  const r = await fetch('/recaptcha-verify', {method: 'POST', body: token});
+  const text = await r.text();
+  document.getElementById('out').textContent = text;
+  const run = new URLSearchParams(location.search).get('report');
+  if (run) await fetch('/report/' + encodeURIComponent(run), {method: 'POST', body: text}).catch(() => {});
+  document.title = 'done';
+}, %(delay)d));
+</script></body></html>"""
+
+
+def _siteverify(token: str) -> dict:
+    import urllib.parse
+    import urllib.request
+
+    body = urllib.parse.urlencode({"secret": RECAPTCHA_SECRET, "response": token}).encode()
+    with urllib.request.urlopen("https://www.google.com/recaptcha/api/siteverify", body, timeout=15) as r:
+        return json.loads(r.read())
+
 
 class _QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, *a) -> None:
         pass
 
-    def do_POST(self) -> None:  # probe results from the un-automated baseline browser
-        if self.path.startswith("/report/"):
-            n = int(self.headers.get("Content-Length", 0))
-            REPORTS[self.path[len("/report/"):]] = json.loads(self.rfile.read(n))
+    def do_GET(self) -> None:
+        if self.path.startswith("/recaptcha.html") and RECAPTCHA_SITE_KEY:
+            page = (_RECAPTCHA_PAGE % {"key": RECAPTCHA_SITE_KEY, "delay": 4000}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            return
+        super().do_GET()
+
+    def do_POST(self) -> None:
+        n = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(n)
+        if self.path.startswith("/report/"):  # probe results from the un-automated baseline browser
+            REPORTS[self.path[len("/report/"):]] = json.loads(body)
             self.send_response(204)
+            self.end_headers()
+        elif self.path == "/recaptcha-verify" and RECAPTCHA_SECRET:
+            try:
+                out = json.dumps(_siteverify(body.decode())).encode()
+            except Exception as e:  # noqa: BLE001
+                out = json.dumps({"success": False, "error": str(e)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(out)
         else:
             self.send_response(404)
-        self.end_headers()
+            self.end_headers()
 
 
 @contextlib.contextmanager
@@ -198,6 +249,13 @@ class ContenderResult:
     seconds: float = 0.0
 
 
+def _score_verdict(v: dict) -> dict:
+    if not v.get("success"):
+        return {"verdict": "error", "error": str(v.get("error-codes") or v.get("error"))}
+    s = float(v.get("score", 0))
+    return {"score": s, "verdict": "pass" if s >= 0.7 else ("warn" if s >= 0.3 else "fail")}
+
+
 async def _run_probes(page, url: str, tz: str | None) -> dict:
     await page.goto(url + (f"?tz={tz}" if tz else ""))
     await page.wait_for_function("() => document.title === 'done'", timeout=20000)
@@ -259,15 +317,22 @@ async def run_bench(
             r = ContenderResult(name)
             t0 = time.monotonic()
             try:
+                score_url = probe_url.replace("probe.html", "recaptcha.html")
                 if name == "baseline":
                     data = await _baseline(probe_url)
                     r.score, r.graded, r.probes = data["score"], data["graded"], data["results"]
+                    if RECAPTCHA_SITE_KEY and RECAPTCHA_SECRET:
+                        r.public["recaptcha_v3"] = _score_verdict(await _baseline(score_url))
                     r.seconds = round(time.monotonic() - t0, 1)
                     results.append(r)
                     continue
                 async with CONTENDERS[name](headless, proxy) as (page, tz):
                     data = await _run_probes(page, probe_url, tz)
                     r.score, r.graded, r.probes = data["score"], data["graded"], data["results"]
+                    if RECAPTCHA_SITE_KEY and RECAPTCHA_SECRET:
+                        await page.goto(score_url)
+                        await page.wait_for_function("() => document.title === 'done'", timeout=30000)
+                        r.public["recaptcha_v3"] = _score_verdict(json.loads(await page.locator("#out").text_content()))
                     if public:
                         for det in PUBLIC_DETECTORS:
                             r.public[det["name"]] = await _run_public(page, det, outdir, name)

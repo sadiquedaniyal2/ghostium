@@ -84,6 +84,29 @@ You can load everything from JSON with `Ghostium.from_config("config.json")`.
 > OS input mode moves the real cursor. Don't use the mouse or keyboard while a
 > session runs, or use `input="cdp"`.
 
+## Learned behavior (train on your own movement)
+
+```bash
+pip install -e ".[train]"
+ghostium record          # a 10-minute click-and-type game in your normal browser
+ghostium train           # trains a ~0.3M-param generator (GPU if available), exports ONNX
+ghostium eval-behavior   # detector AUC: you vs rule-based vs learned (0.5 = indistinguishable)
+```
+
+Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
+on the CPU in under a millisecond per movement. Pointer events are emitted at the
+persona's mouse report rate (125 Hz to 8 kHz), because pages can see every report
+through `getCoalescedEvents()`.
+
+## Linux: invisible headful sessions
+
+```python
+Ghostium(display="virtual")   # private Xvfb per session + real X11 input (XTest)
+```
+
+Each session gets its own X server, so headless tells are gone, OS-level input never
+touches your desktop, and sessions run in parallel. Works on servers and in WSL2.
+
 ## Proxy pools
 
 ```python
