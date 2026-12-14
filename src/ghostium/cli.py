@@ -44,6 +44,7 @@ async def _bench(a: argparse.Namespace) -> None:
 async def _proxy_check(a: argparse.Namespace) -> None:
     from .geo import lookup_exit
     from .proxy import ProxyForwarder, ProxyPool
+    from .proxy.quality import assess
 
     pool = ProxyPool.from_file(a.target) if Path(a.target).is_file() else ProxyPool.from_list([a.target])
     await pool.health_check()
@@ -53,7 +54,10 @@ async def _proxy_check(a: argparse.Namespace) -> None:
             try:
                 async with ProxyForwarder(st.proxy.with_session()) as fwd:
                     g = await lookup_exit(fwd.url)
+                    q = await assess(g.ip, fwd.url)
                 line |= {"exit_ip": g.ip, "country": g.country, "timezone": g.timezone, "org": g.org}
+                line |= {k: v for k, v in q.to_dict().items() if k != "ip"}
+                line["verdict"] = "ok" if not q.warnings else "warn"
             except Exception as e:  # noqa: BLE001
                 line["geo_error"] = str(e)[:200]
         print(json.dumps(line))

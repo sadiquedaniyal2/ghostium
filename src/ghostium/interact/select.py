@@ -261,8 +261,9 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
     await locator.evaluate(_MARK_PRE)
     await human.click(locator)
     deadline = loop.time() + timeout
+    hard_deadline = loop.time() + timeout * 6
     typed = exhausted = waited_empty = False
-    scrolls = 0
+    scrolls = stalls = 0
     last_scroll_top = None
     direction = 1
 
@@ -287,13 +288,23 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
         # first hit). Type only when the list is empty (async search) or fully scrolled.
         container = state["container"]
         if container and scrolls < max_scrolls and not exhausted:
-            # virtualized or long list: scroll through it (reverse once at the end)
-            if last_scroll_top is not None and abs(container["scrollTop"] - last_scroll_top) < 1:
+            # virtualized or long list: scroll through it (reverse once at the end). The end is
+            # read from geometry; "did not move" alone can just mean the smooth scroll has not
+            # started yet, so it only counts as the end after a few tries.
+            top = container["scrollTop"]
+            stalled = last_scroll_top is not None and abs(top - last_scroll_top) < 1
+            stalls = stalls + 1 if stalled else 0
+            at_end = (top + container["clientHeight"] >= container["scrollHeight"] - 2) if direction == 1 else top <= 1
+            if (at_end and last_scroll_top is not None) or stalls >= 3:
                 if direction == -1:
                     exhausted = True
                     continue
-                direction = -1
-            last_scroll_top = container["scrollTop"]
+                direction, stalls = -1, 0
+            if last_scroll_top is not None and not stalled:
+                # a long list scrolled at human pace can outlast the timeout; while it keeps
+                # moving that is progress, not a failure (hard cap: 6x the timeout)
+                deadline = min(max(deadline, loop.time() + 3.0), hard_deadline)
+            last_scroll_top = top
             await human.scroll_at(container["rect"], direction * container["clientHeight"] * human.rng.uniform(0.6, 0.9))
             scrolls += 1
             continue
@@ -307,7 +318,7 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
             # searchable/async combobox: type to filter, then click the exact match (never blind Enter)
             await human.type(None, option)
             typed = True
-            exhausted, last_scroll_top, direction, scrolls = False, None, 1, 0
+            exhausted, last_scroll_top, direction, scrolls, stalls = False, None, 1, 0, 0
             await human.pause(0.5, 1.0)
             continue
 
