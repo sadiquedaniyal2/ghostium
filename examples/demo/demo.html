@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ghostium live demo</title>
+<style>
+  :root { --bg: #0f1115; --panel: #171a21; --line: #262a33; --text: #e6e8ec; --muted: #8b93a1; --accent: #6ea8fe; --ok: #4cc38a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 560px; margin: 0 0 0 48px; padding: 32px 0 60vh; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  label { display: block; margin: 18px 0 6px; color: var(--muted); font-size: 13px; }
+  input[type=text], input[type=email], textarea, select, .combo {
+    width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; }
+  textarea { height: 96px; resize: none; }
+  .combo { cursor: pointer; position: relative; }
+  .list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); height: 220px; overflow-y: auto; z-index: 5;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .opt { position: absolute; left: 0; right: 0; height: 32px; line-height: 32px; padding: 0 12px; }
+  .opt:hover { background: #222734; }
+  .check { display: flex; gap: 10px; align-items: center; margin-top: 22px; color: var(--muted); }
+  .check input { width: 18px; height: 18px; }
+  .spacer { height: 70vh; display: grid; place-items: center; color: var(--muted); border: 1px dashed var(--line);
+    border-radius: 8px; margin-top: 28px; }
+  button { margin-top: 28px; padding: 12px 22px; border: 0; border-radius: 8px; background: var(--accent); color: #0b1020;
+    font: 600 15px system-ui, sans-serif; cursor: pointer; }
+  #done { margin-top: 18px; color: var(--ok); font-weight: 600; }
+  .dob { display: flex; gap: 8px; } .dob > div { flex: 1; color: #111; }
+  code { font-size: 12px; color: var(--accent); }
+
+  aside { position: fixed; top: 24px; right: 24px; width: 340px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 16px; font-size: 13px; z-index: 10; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: #12151b; border-radius: 8px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  #trusted b { color: var(--ok); }
+  #trusted.bad b { color: #f0716a; }
+  #spark { width: 100%; height: 56px; margin-top: 10px; background: #12151b; border-radius: 8px; }
+  #log { margin-top: 10px; height: 132px; overflow: hidden; font: 12px ui-monospace, Consolas, monospace; color: var(--muted); }
+  #trail { position: fixed; inset: 0; pointer-events: none; z-index: 20; }
+</style>
+</head>
+<body>
+<canvas id="trail"></canvas>
+<main>
+  <h1>Ghostium live demo</h1>
+  <p class="sub">Everything on this page is done by the script, with human mouse and keyboard timing.</p>
+
+  <label for="name">Full name</label>
+  <input id="name" type="text" autocomplete="off">
+  <label for="email">Email</label>
+  <input id="email" type="email" autocomplete="off">
+  <label for="msg">Message</label>
+  <textarea id="msg"></textarea>
+
+  <label for="country">Country (native select)</label>
+  <select id="country">
+    <option value="">Choose…</option>
+    <option>Argentina</option><option>Australia</option><option>Brazil</option><option>Canada</option>
+    <option>Egypt</option><option>France</option><option>Germany</option><option>India</option>
+    <option>Japan</option><option>Mexico</option><option>Pakistan</option><option>Spain</option>
+    <option>United Kingdom</option><option>United States</option>
+  </select>
+
+  <label>Seat (custom dropdown, 1,000 options, only ~8 exist in the page at a time)</label>
+  <div id="seat" class="combo" role="combobox" aria-expanded="false" tabindex="0">Pick a seat</div>
+
+  <label>Date of birth (real React <code>react-select</code>: month and year take no typing, click + scroll only)</label>
+  <div class="dob"><div id="month"></div><div id="day"></div><div id="year"></div></div>
+
+  <label class="check"><input id="agree" type="checkbox"> I agree to be impressed</label>
+
+  <div class="spacer">↓ the submit button is below the fold: the script scrolls with the wheel ↓</div>
+  <button id="submit" type="button">Submit</button>
+  <div id="done"></div>
+</main>
+
+<aside>
+  <h2>What the page sees</h2>
+  <div class="grid">
+    <div class="stat" id="trusted"><b id="tr">0 / 0</b><span>events with isTrusted</span></div>
+    <div class="stat"><b id="wpm">0</b><span>typing speed (wpm)</span></div>
+    <div class="stat"><b id="speed">0</b><span>mouse speed (px/s)</span></div>
+    <div class="stat"><b id="hz">0</b><span>pointer rate (Hz)</span></div>
+  </div>
+  <canvas id="spark" width="616" height="112"></canvas>
+  <div style="color:var(--muted);font-size:12px;margin-top:4px">time between keystrokes (ms), last 60</div>
+  <div id="log"></div>
+</aside>
+
+<script type="module">
+// the real react-select library (the widget family behind many sign-up date pickers)
+import React from "https://esm.sh/react@18.3.1";
+import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
+import Select from "https://esm.sh/react-select@5.8.0?deps=react@18.3.1,react-dom@18.3.1";
+const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const opts = xs => xs.map(x => ({ value: String(x), label: String(x) }));
+const mount = (id, placeholder, options, isSearchable = false) => createRoot(document.getElementById(id)).render(
+  React.createElement(Select, { options, placeholder, isSearchable, inputId: id + "-input", classNamePrefix: "rs", menuPlacement: "auto" }));
+mount("month", "Month", opts(months));
+mount("day", "Day", opts(Array.from({ length: 31 }, (_, i) => i + 1)), true);
+mount("year", "Year", opts(Array.from({ length: 2026 - 1900 + 1 }, (_, i) => 2026 - i)));
+window.__reactReady = true;
+</script>
+<script>
+// ---- virtualized custom dropdown
+const seat = document.getElementById('seat');
+seat.addEventListener('click', e => {
+  if (e.target !== seat || document.getElementById('seat-list')) return;
+  seat.setAttribute('aria-expanded', 'true');
+  const box = document.createElement('div'); box.id = 'seat-list'; box.className = 'list'; box.setAttribute('role', 'listbox');
+  const inner = document.createElement('div'); inner.style.cssText = 'position:relative;height:' + 1000 * 32 + 'px';
+  box.appendChild(inner); seat.appendChild(box);
+  const render = () => {
+    inner.innerHTML = '';
+    const first = Math.floor(box.scrollTop / 32);
+    for (let i = first; i <= Math.min(999, first + 8); i++) {
+      const d = document.createElement('div'); d.className = 'opt'; d.setAttribute('role', 'option');
+      d.textContent = 'Seat ' + i; d.style.top = i * 32 + 'px';
+      d.addEventListener('click', ev => { ev.stopPropagation(); seat.firstChild.textContent = d.textContent; box.remove(); seat.setAttribute('aria-expanded', 'false'); });
+      inner.appendChild(d);
+    }
+  };
+  box.addEventListener('scroll', render); render();
+});
+document.getElementById('submit').addEventListener('click', () => {
+  document.getElementById('done').textContent = 'Submitted ✓  (every click and key above was a trusted browser event)';
+});
+
+// ---- live panel: what any site's scripts could measure
+const total = { n: 0, trusted: 0 }, ikis = [], keys = [], moves = [];
+let lastKey = 0;
+const log = document.getElementById('log');
+function line(t) {
+  const d = document.createElement('div'); d.textContent = t; log.prepend(d);
+  while (log.childNodes.length > 9) log.lastChild.remove();
+}
+function count(e) {
+  total.n++; if (e.isTrusted) total.trusted++;
+  document.getElementById('tr').textContent = total.trusted + ' / ' + total.n;
+  document.getElementById('trusted').classList.toggle('bad', total.trusted !== total.n);
+}
+for (const t of ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup', 'wheel', 'pointermove'])
+  addEventListener(t, count, true);
+
+addEventListener('keydown', e => {
+  const now = performance.now();
+  if (lastKey && now - lastKey < 2000) { ikis.push(now - lastKey); if (ikis.length > 60) ikis.shift(); spark(); }
+  lastKey = now; keys.push(now);
+  const recent = keys.filter(t => now - t < 8000);
+  document.getElementById('wpm').textContent = recent.length > 4 ? Math.round(recent.length / 5 / ((now - recent[0]) / 60000)) : 0;
+  line(`key   ${e.code.padEnd(12)} ${e.shiftKey ? 'shift ' : ''}trusted=${e.isTrusted}`);
+}, true);
+addEventListener('click', e => line(`click ${(e.target.id || e.target.textContent || e.target.tagName).slice(0, 18).padEnd(18)} at ${e.clientX},${e.clientY}`), true);
+addEventListener('wheel', e => line(`wheel deltaY=${Math.round(e.deltaY)}`), true);
+
+function spark() {
+  const c = document.getElementById('spark'), g = c.getContext('2d'), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  const max = 400, bw = w / 60;
+  ikis.forEach((v, i) => {
+    const bh = Math.min(v, max) / max * (h - 8);
+    g.fillStyle = v > max ? '#f0b86e' : '#6ea8fe';
+    g.fillRect(i * bw + 2, h - bh - 4, bw - 4, bh);
+  });
+}
+
+// ---- mouse trail overlay (drawn by the page, from the events it receives)
+const cv = document.getElementById('trail'), ctx = cv.getContext('2d');
+const dpr = devicePixelRatio || 1;
+function size() { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px'; }
+size(); addEventListener('resize', size);
+const pts = [], ripples = [];
+addEventListener('pointermove', e => {
+  const now = performance.now();
+  pts.push({ x: e.clientX, y: e.clientY, t: now });
+  moves.push({ x: e.clientX, y: e.clientY, t: now });
+  while (moves.length && now - moves[0].t > 250) moves.shift();
+  if (moves.length > 2) {
+    const a = moves[0], b = moves[moves.length - 1], dt = (b.t - a.t) / 1000;
+    if (dt > 0) {
+      document.getElementById('speed').textContent = Math.round(Math.hypot(b.x - a.x, b.y - a.y) / dt);
+      document.getElementById('hz').textContent = Math.round((moves.length - 1) / dt);
+    }
+  }
+}, true);
+addEventListener('pointerdown', e => ripples.push({ x: e.clientX, y: e.clientY, t: performance.now() }), true);
+(function draw() {
+  const now = performance.now();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  while (pts.length && now - pts[0].t > 1600) pts.shift();
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], age = (now - b.t) / 1600;
+    ctx.strokeStyle = `rgba(110,168,254,${(1 - age) * 0.9})`; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  if (pts.length) { const p = pts[pts.length - 1]; ctx.fillStyle = '#6ea8fe'; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, 7); ctx.fill(); }
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i], age = (now - r.t) / 700;
+    if (age > 1) { ripples.splice(i, 1); continue; }
+    ctx.strokeStyle = `rgba(76,195,138,${1 - age})`; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(r.x, r.y, 6 + age * 28, 0, 7); ctx.stroke();
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

@@ -275,7 +275,9 @@ challenge rate on real targets, and behavior. See [docs/DESIGN.md §4](docs/DESI
 
 ## Examples
 
-See [examples/](examples/): quick start, proxy pools, dropdowns, challenge handoff.
+See [examples/](examples/): quick start, proxy pools, dropdowns, challenge handoff, and
+`python examples/05_watch_it_work.py`: a live demo page that draws the mouse path and shows
+typing rhythm and trusted-event counts while Ghostium fills in a form (React dropdowns included).
 
 ## Responsible use
 

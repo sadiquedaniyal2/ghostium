@@ -28,7 +28,8 @@ class Persona:
             tremor_px=round(r.uniform(0.25, 0.7), 3),
             # office mice report at 125 Hz; gaming mice 500–1000 Hz, some 2–8 kHz
             hz=r.choices([125, 250, 500, 1000, 2000, 4000, 8000], weights=[45, 8, 15, 25, 3, 2, 2])[0],
-            wpm=round(r.uniform(38, 80), 1),
+            # people who live in browsers type quickly; median ~72 wpm, 50-100 (set Persona(wpm=...) to pin it)
+            wpm=round(r.triangular(50, 100, 72), 1),
             typo_rate=0.0,
             scroll_device=r.choice(["wheel", "wheel", "trackpad"]),
         )

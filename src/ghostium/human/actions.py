@@ -176,6 +176,22 @@ class Human:
 
         await self._guarded(op)
 
+    async def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
+        """Press at ``start``, move to ``end`` with a human path, release (sliders, scrollbars, drag and drop)."""
+
+        async def op():
+            await self.move_to(*start, target_width=12)
+            await asyncio.sleep(self._dwell())
+            await self.backend.button("left", True)
+            try:
+                await asyncio.sleep(self.rng.uniform(0.06, 0.15))  # grip before moving
+                await self.move_to(*end, target_width=40)
+                await asyncio.sleep(self.rng.uniform(0.04, 0.12))
+            finally:
+                await self.backend.button("left", False)
+
+        await self._guarded(op)
+
     async def scroll_at(self, box: dict, delta_y: float) -> None:
         """Wheel-scroll with the pointer over ``box`` (scrolls that container, e.g. a dropdown list)."""
 

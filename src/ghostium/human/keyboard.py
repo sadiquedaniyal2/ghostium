@@ -123,9 +123,11 @@ def plan_scroll(delta_y: float, persona: Persona | None = None, rng: random.Rand
         notch = 100.0
         first = True
         while remaining > notch * 0.5:
-            burst = min(rng.randint(1, 5), max(1, round(remaining / notch)))
+            far = remaining > 800  # a long way to go: people spin the wheel in longer, quicker bursts
+            burst = min(rng.randint(4, 10) if far else rng.randint(1, 5), max(1, round(remaining / notch)))
             for j in range(burst):
-                delay = rng.uniform(0.12, 0.45) if (j == 0 and not first) else rng.uniform(0.025, 0.07)
+                gap = rng.uniform(0.08, 0.22) if far else rng.uniform(0.12, 0.45)
+                delay = gap if (j == 0 and not first) else rng.uniform(0.018 if far else 0.025, 0.05 if far else 0.07)
                 if first:
                     delay = rng.uniform(0.05, 0.15)
                     first = False
@@ -133,7 +135,7 @@ def plan_scroll(delta_y: float, persona: Persona | None = None, rng: random.Rand
                 remaining -= notch
     else:  # trackpad: many small deltas with momentum decay
         while remaining > 1:
-            flick = min(remaining, rng.uniform(150, 600))
+            flick = min(remaining, rng.uniform(900, 2200) if remaining > 1500 else rng.uniform(150, 600))
             v = flick * rng.uniform(0.18, 0.28)
             done = 0.0
             first_in_flick = True

@@ -12,6 +12,7 @@ value via script; here every step is real pointer/keyboard input.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
 
 class SelectError(RuntimeError):
     pass
+
+
+_log = logging.getLogger("ghostium.select")
 
 
 def _norm(s: str) -> str:
@@ -129,10 +133,25 @@ _FIND = r"""(el, args) => {
     if (sp) { const c = sp.getBoundingClientRect(); inView = inView && r.top >= c.top - 1 && r.bottom <= c.bottom + 1; }
     found = {rect: rectOf(n), inView, text: (n.textContent || '').trim(), offset: sp ? r.top - sp.getBoundingClientRect().top - sp.clientHeight / 2 : 0};
   }
+  // labels visible inside the scroll box, top to bottom: lets the caller jump through sorted lists
+  let vis = [], rowH = 0;
+  if (container) {
+    const c = container.getBoundingClientRect();
+    const inBox = options.filter(n => { const r = n.getBoundingClientRect(); return r.top >= c.top - 1 && r.bottom <= c.bottom + 1; })
+                         .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    vis = inBox.slice(0, 60).map(n => norm(n.getAttribute('aria-label') || n.textContent));
+    const hs = inBox.map(n => n.getBoundingClientRect().height).sort((a, b) => a - b);
+    rowH = hs.length ? hs[hs.length >> 1] : 0;
+  }
   return {
     found,
+    vis, rowH,
     optionCount: options.length,
-    container: container ? {rect: rectOf(container), scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight} : null,
+    container: container ? (() => { const cs = getComputedStyle(container);
+      const bl = parseFloat(cs.borderLeftWidth) || 0, br = parseFloat(cs.borderRightWidth) || 0;
+      return {rect: rectOf(container), scrollTop: container.scrollTop, scrollHeight: container.scrollHeight,
+              clientHeight: container.clientHeight, bt: parseFloat(cs.borderTopWidth) || 0, br,
+              sbw: container.offsetWidth - container.clientWidth - bl - br}; })() : null,
     // read-only / inputmode=none inputs (non-searchable react-select) take no typing: click + scroll only
     editable: [el, ...el.querySelectorAll('input:not([type=hidden]),textarea,[contenteditable=""],[contenteditable=true]')]
       .some(n => n.matches('input:not([type=hidden]),textarea,[contenteditable=""],[contenteditable=true]') && !n.readOnly && !n.disabled
@@ -141,6 +160,82 @@ _FIND = r"""(el, args) => {
 }"""
 
 _MARK_PRE = "el => { window.__ghostiumPre = new WeakSet([el, ...el.querySelectorAll('*')]); }"
+
+_NUM = re.compile(r"(\d+)")
+
+
+def _nat(s: str) -> tuple:
+    """Natural sort key: "seat 9" < "seat 10", case-insensitive."""
+    return tuple((0, int(t)) if t.isdigit() else (1, t) for t in _NUM.split(s.casefold()) if t)
+
+
+def _order(labels: list[str]) -> int:
+    """1 ascending, -1 descending, 0 not (visibly) sorted."""
+    keys = [_nat(x) for x in labels]
+    if len(keys) < 3 or len(set(keys)) < 2:
+        return 0
+    if all(a <= b for a, b in zip(keys, keys[1:])):
+        return 1
+    if all(a >= b for a, b in zip(keys, keys[1:])):
+        return -1
+    return 0
+
+
+def _num(s: str) -> float | None:
+    m = _NUM.search(s)
+    return float(m.group(1)) if m else None
+
+
+def _jump_target(want: str, vis: list[str], top: float, client_h: float, row_h: float,
+                 bounds: list[float]) -> float | None:
+    """Where to scroll next in a sorted list (scrollTop), narrowing ``bounds`` [lo, hi].
+
+    Like a person: flick far in the right direction, overshoot, come back. Numeric
+    labels are interpolated (Seat 137 is ~120 rows below Seat 17); others bisect.
+    Returns None when the list is not sorted or the target should already be visible.
+    """
+    direction = _order(vis)
+    if not direction or row_h <= 0:
+        return None
+    w, first, last = _nat(want), _nat(vis[0]), _nat(vis[-1])
+    before = w < first if direction == 1 else w > first
+    after = w > last if direction == 1 else w < last
+    if not (before or after):
+        return None
+    lo, hi = bounds
+    if before:
+        hi = min(hi, top)
+    else:
+        lo = max(lo, top + row_h)
+    bounds[0], bounds[1] = lo, hi
+    if hi - lo < row_h:
+        return None  # nothing left between the bounds: not in the list
+    nw, nf, nl = _num(want), _num(vis[0]), _num(vis[-1])
+    guess = None
+    if None not in (nw, nf, nl) and nl != nf and _NUM.sub("#", want.casefold()) == _NUM.sub("#", vis[0]):
+        rows_per_unit = (len(vis) - 1) / (nl - nf)
+        guess = top + (nw - nf) * rows_per_unit * row_h - client_h / 2 + row_h / 2
+    if guess is None or not (lo <= guess <= hi):
+        guess = (lo + hi) / 2
+    return guess
+
+
+async def _drag_scrollbar(human: Human, c: dict, target_top: float) -> None:
+    """Drag the scroll box's thumb so the list lands near ``target_top`` (classic scrollbars:
+    an arrow button at each end, then the track; the thumb is proportional, min ~2 widths)."""
+    r, sbw = c["rect"], c["sbw"]
+    arrow = sbw
+    track = c["clientHeight"] - 2 * arrow
+    span = c["scrollHeight"] - c["clientHeight"]
+    if track <= 0 or span <= 0:
+        return
+    thumb = max(track * c["clientHeight"] / c["scrollHeight"], 2 * sbw)
+    travel = track - thumb
+    x = r["x"] + r["width"] - c["br"] - sbw / 2
+    y0 = r["y"] + c["bt"] + arrow + travel * c["scrollTop"] / span + thumb / 2
+    y1 = y0 + travel * (max(0.0, min(span, target_top)) - c["scrollTop"]) / span
+    await human.drag((x + human.rng.uniform(-1.5, 1.5), y0 + human.rng.uniform(-2, 2)), (x + human.rng.uniform(-3, 3), y1))
+
 
 # Wheel scrolling is animated (~150 ms per notch in Chrome): read the list only once it
 # stops moving, or every reading lands mid-animation and the next scroll overshoots.
@@ -272,10 +367,13 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
         raise SelectError(f"could not select {option!r} with the keyboard (no highlighted option exposed?)")
     await locator.evaluate(_MARK_PRE)
     await human.click(locator)
+    t_start = loop.time()
     deadline = loop.time() + timeout
     hard_deadline = loop.time() + timeout * 6
     typed = exhausted = waited_empty = False
     scrolls = stalls = 0
+    jump_bounds: list[float] | None = None
+    use_scrollbar = True
     last_scroll_top = None
     direction = 1
 
@@ -283,8 +381,20 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
         await asyncio.sleep(0.15)
         state = await locator.evaluate(_FIND, {"want": option, "exact": exact})
         found = state["found"]
+        c = state["container"]
+        _log.debug("t=%.2f found=%s opts=%d top=%s vis=%s", loop.time() - t_start,
+                   found and (found["text"], found["inView"], round(found["offset"])), state["optionCount"],
+                   c and round(c["scrollTop"]), state.get("vis", [])[:1] + state.get("vis", [])[-1:])
 
         if found and not found["inView"] and state["container"]:
+            c = state["container"]
+            if use_scrollbar and c.get("sbw", 0) >= 6 and abs(found["offset"]) > 3 * c["clientHeight"]:
+                await _drag_scrollbar(human, c, c["scrollTop"] + found["offset"])
+                await locator.evaluate(_SETTLE)
+                after = (await locator.evaluate(_FIND, {"want": option, "exact": exact}))["container"]
+                if after and abs(after["scrollTop"] - c["scrollTop"]) > c["clientHeight"]:
+                    continue
+                use_scrollbar = False
             await human.scroll_at(state["container"]["rect"], found["offset"])
             await locator.evaluate(_SETTLE)
             await human.pause(0.15, 0.3)
@@ -300,6 +410,30 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
         # Prefer looking + scrolling; typing filters are unreliable (fuzzy matches, wrong
         # first hit). Type only when the list is empty (async search) or fully scrolled.
         container = state["container"]
+        if container and not exhausted and scrolls < max_scrolls and state.get("vis"):
+            # sorted list (numbers, years, A-Z): jump toward the option instead of paging
+            if jump_bounds is None:
+                jump_bounds = [0.0, float(container["scrollHeight"] - container["clientHeight"])]
+            nxt = _jump_target(_norm(option), state["vis"], container["scrollTop"], container["clientHeight"],
+                               state["rowH"], jump_bounds)
+            if nxt is not None:
+                far = abs(nxt - container["scrollTop"]) > 3 * container["clientHeight"]
+                if far and use_scrollbar and container.get("sbw", 0) >= 6:
+                    # a long list: grab the scrollbar like a person would, instead of 100+ wheel notches
+                    before = container["scrollTop"]
+                    await _drag_scrollbar(human, container, nxt)
+                    await locator.evaluate(_SETTLE)
+                    after = (await locator.evaluate(_FIND, {"want": option, "exact": exact}))["container"]
+                    if after and abs(after["scrollTop"] - before) > container["clientHeight"]:
+                        scrolls += 1
+                        continue
+                    use_scrollbar = False  # no draggable thumb here (custom or overlay scrollbar)
+                await human.scroll_at(container["rect"], nxt - container["scrollTop"])
+                await locator.evaluate(_SETTLE)
+                scrolls += 1
+                if loop.time() + 3.0 > deadline:
+                    deadline = min(loop.time() + 3.0, hard_deadline)
+                continue
         if container and scrolls < max_scrolls and not exhausted:
             # virtualized or long list: scroll through it (reverse once at the end). The end is
             # read from geometry; "did not move" alone can just mean the smooth scroll has not
