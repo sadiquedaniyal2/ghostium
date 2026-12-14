@@ -38,18 +38,22 @@ Most "undetectable" tools patch the fingerprint and stop there. Sites then catch
 anyway: by **how they move**, by **the proxy** they come from, or by a timezone that doesn't
 match the IP. Ghostium covers all of those layers on top of real Chrome.
 
-| | Playwright | Patchright | **Ghostium** |
-|---|:---:|:---:|:---:|
-| `navigator.webdriver` hidden, scripts isolated from the page | ❌ | ✅ | ✅ |
-| Human mouse paths, clicks, typing rhythm, wheel/trackpad scrolling | ❌ | ❌ | ✅ |
-| Picks from any dropdown: native, React Select, MUI, virtualized, Shadow DOM | ❌ | ❌ | ✅ |
-| Proxies with username/password over SOCKS, rotation without a restart | ❌ | ❌ | ✅ |
-| Residential gateways: sessions, country targeting, IP cooldown | ❌ | ❌ | ✅ |
-| WebRTC can't leak your real IP around the proxy | ❌ | ❌ | ✅ |
-| Timezone and geolocation match the exit IP | ❌ | ❌ | ✅ |
-| Headless without "HeadlessChrome" or an 800×600 screen | ❌ | ❌ | ✅ |
-| Detects 16 kinds of CAPTCHA and block page, hands puzzles to a person | ❌ | ❌ | ✅ |
-| Full Playwright API still available | ✅ | ✅ | ✅ |
+| | **Ghostium** | Camoufox / Camoucat | SeleniumBase UC | nodriver | undetected-chromedriver | puppeteer-extra-stealth | Patchright | Playwright |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Human mouse paths, on by default | ✅ | ⚠️ opt-in | — | — | — | — | ❌ | ❌ |
+| Typing rhythm learned from real typists | ✅ | ⚠️ opt-in | — | — | — | — | ❌ | ❌ |
+| Any dropdown: React, MUI, virtualized lists, Shadow DOM | ✅ | — | — | — | — | — | ❌ | ❌ |
+| Proxy auth, including SOCKS5 with a password | ✅ | ✅ | — | — | ❌ | — | ⚠️ HTTP only | ⚠️ HTTP only |
+| Residential gateways: sessions, country, exit check, IP cooldown | ✅ | — | — | — | — | — | ❌ | ❌ |
+| Proxy checker: dead/alive, anonymity, residential vs datacenter | ✅ | — | — | — | — | — | ❌ | ❌ |
+| Timezone and geolocation match the proxy's exit IP | ✅ | ✅ | — | ❌ | — | ❌ | ❌ | ❌ |
+| WebRTC can't leak your real IP | ✅ | ✅ | — | — | — | — | ❌ | ❌ |
+| Recognises CAPTCHAs and block pages, hands puzzles to a person | ✅ 16 kinds | ❌ | ⚠️ clicks CF / reCAPTCHA | ⚠️ CF checkbox | — | — | ❌ | ❌ |
+| Request/response capture with no page-visible trace (measured) | ✅ | — | — | — | — | — | — | — |
+| Add to existing code in one line | ✅ `humanize(page)` | — | — | — | — | ✅ plugin | ✅ drop-in | — |
+| Engine and API | Real Chrome · Playwright API | Firefox · Playwright API | Chrome · Selenium | Chrome · own CDP API | Chrome · Selenium | Chrome · Puppeteer | Chrome · Playwright API | Chromium · Playwright API |
+
+<sub>✅ built in · ⚠️ partly or opt-in · ❌ no · — not in that project's docs. Checked against each project's own documentation in December 2026. Corrections welcome: open an issue.</sub>
 
 Every claim is measured. [FINDINGS](docs/FINDINGS.md) lists each leak we found in real
 Chrome, with how to reproduce it.
