@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import shutil
@@ -62,10 +63,32 @@ class GhostPage:
     Every Playwright attribute is delegated, so existing code keeps working.
     """
 
+    WATCH_INTERVAL = 1.5
+
     def __init__(self, page, human: Human, owner: Ghostium) -> None:
         self._page = page
         self.human = human
         self._owner = owner
+        self._blocked = False
+        self._handling = False
+        self._watcher: asyncio.Task | None = None
+        if owner.handle_challenges:
+            human.before_action = self._ensure_clear
+            self._watcher = asyncio.get_running_loop().create_task(self._watch())
+            page.on("close", lambda *_: self._watcher and self._watcher.cancel())
+
+    async def _watch(self) -> None:
+        """Background check for challenges that appear later (e.g. after a submit)."""
+        while not self._page.is_closed():
+            await asyncio.sleep(self.WATCH_INTERVAL)
+            if not self._handling:
+                self._blocked = await challenges.blocking(self._page) is not None
+
+    async def _ensure_clear(self) -> None:
+        if self._blocked and not self._handling:
+            hit = await self.wait_for_clear()
+            if hit is not None:
+                self._owner._report_challenge(hit)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._page, name)
@@ -78,8 +101,17 @@ class GhostPage:
         return await challenges.detect(self._page)
 
     async def wait_for_clear(self, **kw) -> challenges.Challenge | None:
+        """Wait out / click through / hand off any blocking challenge. Call after a submit
+        if your next step doesn't use ``page.human`` (human actions do this automatically)."""
         kw.setdefault("on_handoff", self._owner.on_challenge)
-        return await challenges.wait_for_clear(self._page, **kw)
+        if self._owner.click_checkboxes:
+            kw.setdefault("click_checkbox", self.human.click_box)
+        self._handling = True
+        try:
+            return await challenges.wait_for_clear(self._page, **kw)
+        finally:
+            self._handling = False
+            self._blocked = False
 
     async def goto(self, url: str, *, via: str | None = None, **kw):
         """Navigate, then (by default) wait out interstitials / hand off real challenges.
@@ -107,12 +139,16 @@ class GhostPage:
         if self.human.backend.name != "os":
             raise RuntimeError("address-bar navigation needs OS-level input (input='os')")
         h = self.human
-        async with self._page.expect_navigation(timeout=timeout or 60000, wait_until="load") as nav:
-            async with h._lock:
-                await h.backend.prepare()
-                await h.backend.key("Control", True)
+
+        async def focus_omnibox():
+            await h.backend.key("Control", True)
+            try:
                 await h._press("l")
+            finally:
                 await h.backend.key("Control", False)
+
+        async with self._page.expect_navigation(timeout=timeout or 60000, wait_until="load") as nav:
+            await h._guarded(focus_omnibox)
             await h.pause(0.2, 0.5)
             await h.type(None, url)
             await h.pause(0.15, 0.4)
@@ -134,7 +170,9 @@ class Ghostium:
         coherence: align timezone/locale/geolocation with the proxy's exit IP.
         persona: override the behavior persona (default: random, stable per profile).
         navigate: "auto" (address bar in OS input mode, else CDP), "address_bar", or "cdp".
-        handle_challenges: after goto(), wait out interstitials / hand off puzzles.
+        handle_challenges: after goto() and before every human action, wait out
+            interstitials and hand off visible puzzles to a person.
+        click_checkboxes: click "I'm not a robot" checkboxes like a person (no puzzle solving).
         on_challenge: callback(kind, url) when a human is needed.
         rotate_on_block: report the proxy as banned and rotate when a block is detected.
     """
@@ -149,6 +187,7 @@ class Ghostium:
     coherence: bool = True
     navigate: str = "auto"
     handle_challenges: bool = True
+    click_checkboxes: bool = True
     on_challenge: Callable[[challenges.Challenge, str], Awaitable[None] | None] | None = None
     rotate_on_block: bool = True
     timezone: str | None = None

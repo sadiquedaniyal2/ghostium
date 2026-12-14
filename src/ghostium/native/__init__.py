@@ -50,6 +50,7 @@ class NativeWinInput(WinInput):
         lib.gi_vk_for_char.argtypes = [ctypes.c_ushort]
         lib.gi_vk_for_char.restype = ctypes.c_short
         lib.gi_cursor_pos.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        lib.gi_idle_ms.restype = ctypes.c_uint
         lib.gi_init()
         self._lib = lib
         self.abort = ctypes.c_int(0)
@@ -78,6 +79,9 @@ class NativeWinInput(WinInput):
         x, y = ctypes.c_int(), ctypes.c_int()
         self._lib.gi_cursor_pos(ctypes.byref(x), ctypes.byref(y))
         return x.value, y.value
+
+    def idle_ms(self) -> int:
+        return self._lib.gi_idle_ms()
 
 
 # ---------------------------------------------------------------- ctypes fallback
@@ -128,12 +132,26 @@ class CtypesWinInput(WinInput):
 
     def path(self, points):
         start = time.perf_counter()
+        expect = None
         for x, y, t in points:
             target = start + t
             while (rem := target - time.perf_counter()) > 0:
                 time.sleep(rem - 0.0015) if rem > 0.002 else None
+            if expect is not None:
+                cx, cy = self.cursor_pos()
+                if abs(cx - expect[0]) > 3 or abs(cy - expect[1]) > 3:
+                    return -1  # the user moved the mouse: yield
             self._move(int(x), int(y))
+            expect = (int(x), int(y))
         return len(points)
+
+    def idle_ms(self) -> int:
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        li = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        self.u32.GetLastInputInfo(ctypes.byref(li))
+        return (ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF
 
     def button(self, button, down):
         flags = [(0x0004, 0x0002), (0x0010, 0x0008), (0x0040, 0x0020)][button][1 if down else 0]

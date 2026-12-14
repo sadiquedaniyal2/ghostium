@@ -20,6 +20,10 @@ from .mouse import Point
 BUTTONS = {"left": 0, "right": 1, "middle": 2}
 
 
+class UserActive(Exception):
+    """The person at the computer took the mouse/keyboard: stop and yield."""
+
+
 class InputBackend(Protocol):
     name: str
 
@@ -130,11 +134,39 @@ class OSBackend:
             phys.append((sx, sy, p.t))
         if phys:
             # native playback runs off the event loop with a high-resolution clock
-            await asyncio.to_thread(self.win.path, phys)
+            if await asyncio.to_thread(self.win.path, phys) == -1:
+                raise UserActive("mouse moved by the user")
+
+    # --------------------------------------------------- yielding to the user
+    IDLE_BEFORE_RESUME = 3.0  # seconds without user input before we continue
+
+    def _check_focus(self) -> None:
+        from .winwindow import is_foreground
+
+        if self.geo is not None and not is_foreground(self.geo.hwnd):
+            raise UserActive("user switched to another window")
+
+    async def wait_user_idle(self) -> None:
+        import logging
+
+        if self.win.idle_ms() >= self.IDLE_BEFORE_RESUME * 1000:
+            return
+        logging.getLogger("ghostium").info("you're using the computer: paused, resuming %.0fs after you stop", self.IDLE_BEFORE_RESUME)
+        while self.win.idle_ms() < self.IDLE_BEFORE_RESUME * 1000:
+            await asyncio.sleep(0.25)
+
+    def current_pos(self) -> tuple[float, float] | None:
+        """Real cursor position in viewport CSS px (to re-plan after the user moved it)."""
+        if self.geo is None:
+            return None
+        sx, sy = self.win.cursor_pos()
+        return (sx - self.geo.origin_x) / self.geo.scale, (sy - self.geo.origin_y) / self.geo.scale
 
     async def button(self, button: str, down: bool) -> None:
         from .winwindow import OSInputError, hit_test
 
+        if down:
+            self._check_focus()
         if down and self.geo is not None:
             cx, cy = self.win.cursor_pos()
             if not hit_test(self.geo.hwnd, cx, cy):
@@ -149,6 +181,8 @@ class OSBackend:
             self.win.wheel(round(delta_x / 100 * 120), horizontal=True)
 
     async def key(self, key: str, down: bool) -> None:
+        if down:
+            self._check_focus()  # never type into a window the user switched to
         if key in _VK_NAMED:
             vk, ext = _VK_NAMED[key]
             self.win.key(vk, ext, down)

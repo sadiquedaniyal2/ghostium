@@ -12,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <timeapi.h>
+#include <stdlib.h>
 
 #define GI_EXPORT __declspec(dllexport)
 
@@ -78,19 +79,38 @@ GI_EXPORT int gi_init(void) {
 GI_EXPORT int gi_version(void) { return 1; }
 
 /*
- * Replay a pointer path. Returns the number of events sent.
+ * Replay a pointer path. Returns the number of events sent, or -1 if the
+ * user moved the real mouse during playback (we stop at once and yield).
  * `abort_flag` (may be NULL) is polled between events to cancel playback.
  */
 GI_EXPORT int gi_mouse_path(const gi_point *pts, int n, volatile int *abort_flag) {
     if (g_freq == 0.0) gi_init();
     double start = now_s();
     int sent = 0;
+    POINT expect = {0, 0};
+    int have_expect = 0;
     for (int i = 0; i < n; i++) {
         if (abort_flag && *abort_flag) break;
         wait_until(start + pts[i].t);
+        if (have_expect) {
+            POINT now;
+            /* cursor moved away from where we left it: a person is using the mouse */
+            if (GetCursorPos(&now) && (abs(now.x - expect.x) > 3 || abs(now.y - expect.y) > 3)) return -1;
+        }
         sent += send_move(pts[i].x, pts[i].y);
+        expect.x = pts[i].x;
+        expect.y = pts[i].y;
+        have_expect = 1;
     }
     return sent;
+}
+
+/* Milliseconds since the last real (or injected) input on this machine. */
+GI_EXPORT unsigned int gi_idle_ms(void) {
+    LASTINPUTINFO li;
+    li.cbSize = sizeof(li);
+    if (!GetLastInputInfo(&li)) return 0;
+    return GetTickCount() - li.dwTime;
 }
 
 /* button: 0 left, 1 right, 2 middle */

@@ -167,30 +167,109 @@ def discriminate(human: list[np.ndarray], bot: list[np.ndarray], *, folds: int =
     return {"auc": auc(scores, L), "n_human": len(human), "n_bot": len(bot), "top_tells": [(n, round(0.5 + d, 3)) for d, n in tells]}
 
 
+# ------------------------------------------------------------- timing profile
+from ..human.mouse import DEFAULT_TIMING as DEFAULT_PROFILE
+
+
+def _lognorm_fit(xs_ms: list[float], floor_ms: float = 1.0) -> list[float]:
+    x = np.log(np.maximum(np.asarray(xs_ms, dtype=np.float64), floor_ms) / 1000.0)
+    return [float(x.mean()), float(max(x.std(), 0.05))]
+
+
+def fit_timing(sessions: list[list[dict]]) -> dict:
+    """Pre-click dwell and click-hold distributions (log-normal, seconds) from recordings."""
+    dwell, hold = [], []
+    for ev in sessions:
+        last_m = down = None
+        for e in ev:
+            if e["k"] == "m":
+                last_m = e["t"]
+            elif e["k"] == "d":
+                if last_m is not None:
+                    dwell.append(e["t"] - last_m)
+                down = e["t"]
+            elif e["k"] == "u" and down is not None:
+                hold.append(e["t"] - down)
+                down = None
+    prof = dict(DEFAULT_PROFILE)
+    if len(dwell) >= 20:
+        prof["dwell"] = _lognorm_fit(dwell)
+    if len(hold) >= 20:
+        prof["hold"] = _lognorm_fit(hold, 20.0)
+    return prof
+
+
+def speed_texture(paths: list[np.ndarray]) -> tuple[float, float]:
+    """(std, lag-1 autocorrelation) of log(instant speed / 15-report smoothed speed)."""
+    xs, acs = [], []
+    for p in paths:
+        d = np.hypot(*np.diff(p[:, :2], axis=0).T)
+        dt = np.diff(p[:, 2])
+        dt[dt <= 0] = 0.05
+        v = d / dt
+        if len(v) < 20:
+            continue
+        vs = np.convolve(v, np.ones(15) / 15, mode="same")
+        ok = (vs > 0.3) & (v > 0)
+        x = np.log(v[ok] / vs[ok])
+        xs.append(x)
+        if len(x) > 3:
+            acs.append(np.corrcoef(x[:-1], x[1:])[0, 1])
+    allx = np.concatenate(xs) if xs else np.zeros(1)
+    return float(allx.std()), float(np.nanmedian(acs)) if acs else 0.0
+
+
+def calibrate_jitter(movements: list[Movement], hz: int, model: Path, profile: dict) -> float:
+    """Pick the sensor timing jitter whose speed texture best matches the recordings."""
+    target = speed_texture([m.points for m in movements])
+    sample = movements[: min(80, len(movements))]
+    best, best_err = profile["pos_jitter"], float("inf")
+    for pj in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8):
+        got = speed_texture(_learned_paths(sample, hz, 7, model, pos_jitter=pj))
+        err = abs(got[0] - target[0]) + 0.5 * abs(got[1] - target[1])
+        if err < best_err:
+            best, best_err = pj, err
+    return best
+
+
+def _with_dwell(path: np.ndarray, profile: dict, rng: np.random.Generator) -> np.ndarray:
+    """Append the still moment before the button goes down (as the recordings contain)."""
+    mu, sd = profile["dwell"]
+    dwell_ms = float(np.clip(np.exp(rng.normal(mu, sd)), 0.001, 0.4)) * 1000
+    return np.vstack([path, [path[-1, 0], path[-1, 1], path[-1, 2] + dwell_ms]])
+
+
 # ------------------------------------------------------------------ evaluation
-def _rule_paths(movements: list[Movement], hz: int, seed: int) -> list[np.ndarray]:
+def _rule_paths(movements: list[Movement], hz: int, seed: int, dpr: float = 1.0) -> list[np.ndarray]:
     import random
 
-    from ..human.mouse import trajectory
+    from ..human.mouse import sensor_model, trajectory
     from ..human.persona import Persona
 
     rng = random.Random(seed)
     out = []
     for m in movements:
         pts = trajectory(tuple(m.start), tuple(m.end), target_width=m.target_w, persona=Persona(hz=hz), rng=rng)
-        arr = np.array([[m.start[0], m.start[1], 0.0]] + [[p.x, p.y, p.t * 1000] for p in pts])
-        out.append(arr)
+        pts = sensor_model(pts, hz, dpr, rng)
+        out.append(np.array([[m.start[0], m.start[1], 0.0]] + [[p.x, p.y, p.t * 1000] for p in pts]))
     return out
 
 
-def _learned_paths(movements: list[Movement], hz: int, seed: int, model: Path) -> list[np.ndarray]:
+def _learned_paths(movements: list[Movement], hz: int, seed: int, model: Path, dpr: float = 1.0,
+                   pos_jitter: float | None = None) -> list[np.ndarray]:
+    import random
+
     from ..human.learned import LearnedMouse
+    from ..human.mouse import Point, sensor_model
 
     lm = LearnedMouse(model, seed=seed)
+    pj = lm.profile["pos_jitter"] if pos_jitter is None else pos_jitter
+    rng = random.Random(seed)
     out = []
     for m in movements:
-        pts = lm.trajectory(tuple(m.start), tuple(m.end), target_width=m.target_w, hz=hz)
-        out.append(np.array([[m.start[0], m.start[1], 0.0]] + [[x, y, t * 1000] for x, y, t in pts]))
+        raw = lm.trajectory(tuple(m.start), tuple(m.end), target_width=m.target_w, hz=hz)
+        pts = sensor_model([Point(x, y, t) for x, y, t in raw], hz, dpr, rng, pos_jitter=pj)
+        out.append(np.array([[m.start[0], m.start[1], 0.0]] + [[p.x, p.y, p.t * 1000] for p in pts]))
     return out
 
 
@@ -206,19 +285,31 @@ def evaluate(data_dir: Path = DATA_DIR, model: Path | None = None, log=print) ->
         raise RuntimeError(f"need at least 50 recorded movements, found {len(movements)} (run: ghostium record)")
     hz = estimate_hz(movements)
     human = [m.points for m in movements]
-    res = {"movements": len(movements), "human_report_hz": hz,
-           "rule_based": discriminate(human, _rule_paths(movements, hz, 1))}
+    rng = np.random.default_rng(3)
     model = model or (MODEL_DIR / "mouse.onnx")
+    meta = model.with_suffix(".json")
+    profile = json.loads(meta.read_text()).get("profile", DEFAULT_PROFILE) if meta.exists() else DEFAULT_PROFILE
+    rule = [_with_dwell(p, DEFAULT_PROFILE, rng) for p in _rule_paths(movements, hz, 1)]
+    res = {"movements": len(movements), "human_report_hz": hz, "rule_based": discriminate(human, rule)}
     if model.exists():
-        res["learned"] = discriminate(human, _learned_paths(movements, hz, 2, model))
+        learned = [_with_dwell(p, profile, rng) for p in _learned_paths(movements, hz, 2, model)]
+        res["learned"] = discriminate(human, learned)
     return res
 
 
 def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print) -> dict:
-    movements = [m for ev in load_events(data_dir) for m in extract_movements(ev)]
+    sessions = load_events(data_dir)
+    movements = [m for ev in sessions for m in extract_movements(ev)]
     if len(movements) < 50:
         raise RuntimeError(f"need at least 50 recorded movements, found {len(movements)} (run: ghostium record)")
     path = train_generator(movements, epochs=epochs, log=log)
+    meta = path.with_suffix(".json")
+    info = json.loads(meta.read_text())
+    info["profile"] = fit_timing(sessions)
+    meta.write_text(json.dumps(info, indent=2), encoding="utf-8")
+    info["profile"]["pos_jitter"] = calibrate_jitter(movements, estimate_hz(movements), path, info["profile"])
+    meta.write_text(json.dumps(info, indent=2), encoding="utf-8")
+    log(f"learned timing profile: {info['profile']}")
     log("evaluating with a held-out detector (AUC 0.5 = indistinguishable from you)...")
     res = evaluate(data_dir, path, log=log)
     (MODEL_DIR / "eval.json").write_text(json.dumps(res, indent=2), encoding="utf-8")

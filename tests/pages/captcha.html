@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>captcha widgets</title>
+<!-- Official always-pass TEST keys published by Google and hCaptcha for automated testing. -->
+<script>
+  const w = new URLSearchParams(location.search).get('w');
+  const s = document.createElement('script');
+  s.src = w === 'hcaptcha' ? 'https://js.hcaptcha.com/1/api.js' : 'https://www.google.com/recaptcha/api.js';
+  s.async = true; document.head.appendChild(s);
+</script>
+</head>
+<body style="font:15px sans-serif;margin:40px">
+<h1>Login</h1>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('res').textContent = 'submitted'">
+  <input id="user" placeholder="user"><br><br>
+  <div id="slot"></div><br>
+  <button id="go">Sign in</button>
+</form>
+<div id="res"></div>
+<!-- nested: the same widget inside a site iframe (like embedded login forms) -->
+<script>
+  const slot = document.getElementById('slot');
+  if (w === 'hcaptcha') slot.innerHTML = '<div class="h-captcha" data-sitekey="10000000-ffff-ffff-ffff-000000000001"></div>';
+  else slot.innerHTML = '<div class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"></div>';
+</script>
+</body>
+</html>

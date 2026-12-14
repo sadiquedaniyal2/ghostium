@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Gate</title></head>
+<body>
+<h1 id="msg">Please confirm you are human to continue</h1>
+<!-- an unknown vendor: no known markers, checkbox in a shadow root inside an iframe -->
+<iframe id="gate" style="width:320px;height:90px;border:1px solid #ccc" srcdoc="
+<body style='margin:0;font:14px sans-serif'>
+<div id='host'></div>
+<script>
+const root = document.getElementById('host').attachShadow({mode: 'open'});
+root.innerHTML = `<div style='display:flex;align-items:center;gap:10px;padding:24px'>
+  <div id='box' role='checkbox' aria-checked='false' tabindex='0'
+       style='width:24px;height:24px;border:2px solid #555;border-radius:3px;cursor:pointer'></div>
+  <span>I am not a robot</span></div>`;
+const box = root.getElementById('box');
+box.addEventListener('click', (e) => {
+  if (!e.isTrusted) return;
+  box.setAttribute('aria-checked', 'true');
+  box.style.background = '#2a2';
+  setTimeout(() => {
+    parent.document.getElementById('msg').textContent = 'Welcome';
+    parent.document.getElementById('gate').remove();
+  }, 300);
+});
+</script></body>"></iframe>
+</body></html>

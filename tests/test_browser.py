@@ -67,6 +67,41 @@ async def test_shadow_dom_dropdown(server):
         assert await page.locator("#shadow button").text_content() == "Medium"
 
 
+@pytest.mark.parametrize("widget", ["recaptcha", "hcaptcha"])
+async def test_real_captcha_checkbox_detected_and_clicked(server, widget):
+    """Real widgets (official test keys, needs internet): must-do checkbox is detected and ticked."""
+    from ghostium import Challenge
+
+    url = server.replace("127.0.0.1", "localhost") + f"/captcha.html?w={widget}"
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=True) as gb:
+        page = await gb.new_page()
+        await page.goto(url, handle_challenges=False)
+        await page.wait_for_timeout(4000)  # let the widget load
+        from ghostium.challenges import blocking
+
+        kind = await blocking(page.raw)
+        assert kind == (Challenge.RECAPTCHA if widget == "recaptcha" else Challenge.HCAPTCHA)
+        hit = await page.wait_for_clear(auto_wait=20, human_timeout=1)
+        assert hit == kind
+        assert await blocking(page.raw) is None  # ticked: token present
+        token_field = "g-recaptcha-response" if widget == "recaptcha" else "h-captcha-response"
+        assert len(await page.eval_on_selector(f"[name={token_field}]", "e => e.value")) > 20
+
+
+async def test_unknown_vendor_checkbox_found_and_clicked(server):
+    """No vendor markers: falls back to page text + a generic robot-checkbox search (shadow DOM in an iframe)."""
+    from ghostium import Challenge
+    from ghostium.challenges import blocking, checkbox_box
+
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=True) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/unknown-captcha.html", handle_challenges=False)
+        assert await blocking(page.raw) == Challenge.GENERIC_BLOCK
+        assert await checkbox_box(page.raw) is not None
+        assert await page.wait_for_clear(auto_wait=10, human_timeout=1) == Challenge.GENERIC_BLOCK
+        assert await page.text_content("#msg") == "Welcome"
+
+
 async def test_type_click_scroll_are_trusted(server):
     async with session(server) as page:
         await page.human.type("#text", "Hello, World!")

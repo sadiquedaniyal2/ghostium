@@ -124,6 +124,10 @@ def ensure_foreground(hwnd: int) -> None:
         )
 
 
+def is_foreground(hwnd: int) -> bool:
+    return _u32.GetAncestor(_u32.GetForegroundWindow(), 2) == hwnd
+
+
 def hit_test(hwnd: int, sx: int, sy: int) -> bool:
     """True if the physical screen point belongs to the browser window (not covered)."""
     under = _u32.WindowFromPoint(wintypes.POINT(sx, sy))

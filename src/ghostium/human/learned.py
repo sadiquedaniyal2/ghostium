@@ -7,6 +7,7 @@ the rule-based model in ``mouse.py`` is used.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from pathlib import Path
@@ -25,6 +26,12 @@ class LearnedMouse:
         self.sess = ort.InferenceSession(str(model_path), opts, providers=["CPUExecutionProvider"])
         self.z_dim = self.sess.get_inputs()[0].shape[1]
         self.rng = np.random.default_rng(seed)
+        from .mouse import DEFAULT_TIMING as DEFAULT_PROFILE
+
+        meta = Path(model_path).with_suffix(".json")
+        info = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
+        # timing learned from the recordings: pre-click dwell, click hold, sensor jitter
+        self.profile = {**DEFAULT_PROFILE, **info.get("profile", {})}
 
     def trajectory(self, start, end, *, target_width: float = 24.0, hz: int = 125, speed: float = 1.0, temperature: float = 1.0):
         from ..behavior.dataset import condition, decanonicalize

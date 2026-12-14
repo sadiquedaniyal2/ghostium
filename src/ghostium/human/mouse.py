@@ -107,6 +107,55 @@ def trajectory(
     return _submovement(start, end, total, 0.0, persona, rng)
 
 
+# log-normal (mu, sigma) in seconds; replaced by values fitted from recordings at train time
+DEFAULT_TIMING = {"dwell": [math.log(0.035), 0.9], "hold": [math.log(0.14), 0.17], "pos_jitter": 0.3}
+
+
+def sensor_model(points: list[Point], hz: int, dpr: float = 1.0, rng: random.Random | None = None,
+                 pos_jitter: float = 0.3) -> list[Point]:
+    """What a real mouse + OS would actually report for a continuous hand path.
+
+    - the mouse is polled at ``hz`` with small USB timing jitter;
+    - the sensor sample moment and the event timestamp don't line up exactly
+      (``pos_jitter`` × poll period): this gives real reports their bursty,
+      negatively autocorrelated per-report speed;
+    - the cursor lives on the device pixel grid (CSS px = device px / dpr);
+    - a report is only produced when the cursor actually moves to another
+      pixel, so slow phases yield fewer, irregularly spaced events.
+    """
+    rng = rng or random.Random()
+    if len(points) < 2:
+        return points
+    period = 1.0 / hz
+    ts = [p.t for p in points]
+    out: list[Point] = []
+    last_px: tuple[int, int] | None = None
+    k = 1
+    j = 0
+    end_t = ts[-1]
+    while True:
+        t = k * period + rng.gauss(0, 0.12 * period)
+        if t >= end_t:
+            break
+        ts_sample = min(max(t + rng.gauss(0, pos_jitter * period), 0.0), end_t)  # when the sensor actually sampled
+        j = 0 if ts_sample < ts[j] else j
+        while j + 1 < len(ts) and ts[j + 1] < ts_sample:
+            j += 1
+        a, b = points[j], points[min(j + 1, len(points) - 1)]
+        f = 0.0 if b.t == a.t else min(max((ts_sample - a.t) / (b.t - a.t), 0.0), 1.0)
+        x, y = a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f
+        px = (round(x * dpr), round(y * dpr))
+        if px != last_px:
+            out.append(Point(px[0] / dpr, px[1] / dpr, max(t, out[-1].t + 1e-4 if out else t)))
+            last_px = px
+        k += 1
+    last = points[-1]
+    final = (round(last.x * dpr), round(last.y * dpr))
+    if final != last_px:
+        out.append(Point(final[0] / dpr, final[1] / dpr, end_t))
+    return out
+
+
 def landing_point(box: dict, persona: Persona | None = None, rng: random.Random | None = None) -> tuple[float, float]:
     """A natural click point inside a bounding box (biased to centre, never on the edge)."""
     persona = persona or Persona()

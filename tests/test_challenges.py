@@ -42,6 +42,23 @@ def test_must_do_puzzle_visibility():
     assert puzzle_visible(Snapshot("u", "t", (h,), (), "", (h,)))
 
 
+def test_must_act_decisions():
+    from ghostium.challenges import Snapshot, must_act
+
+    anchor = "https://www.google.com/recaptcha/api2/anchor?k=1&size=normal"
+    rc = lambda markers: Snapshot("u", "t", (anchor,), tuple(markers), "", (anchor,))  # noqa: E731
+    assert must_act(rc(["g-recaptcha", "rc-checkbox"])) == Challenge.RECAPTCHA     # unchecked checkbox: must do
+    assert must_act(rc(["g-recaptcha", "rc-checkbox", "solved"])) is None           # already ticked
+    invisible = "https://www.google.com/recaptcha/api2/anchor?k=1&size=invisible"
+    assert must_act(Snapshot("u", "t", (invisible,), ("g-recaptcha",), "", ())) is None  # v3/invisible badge
+    hc = "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox&id=1"
+    assert must_act(Snapshot("u", "t", (hc,), ("h-captcha", "hc-checkbox"), "", (hc,))) == Challenge.HCAPTCHA
+    ts = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile"
+    assert must_act(Snapshot("u", "Login", (ts,), ("cf-turnstile", "ts-widget", "solved"), "", (ts,))) is None
+    assert must_act(Snapshot("u", "Login", (ts,), ("cf-turnstile", "ts-widget"), "", (ts,))) == Challenge.TURNSTILE
+    assert must_act(Snapshot("u", "Just a moment...", (), ("cf-chl",), "", ())) == Challenge.CLOUDFLARE_INTERSTITIAL
+
+
 def test_akamai_and_generic():
     assert classify(snap(title="Access Denied", text="you don't have permission. reference #18.abc")) == Challenge.AKAMAI
     assert classify(snap(title="Oops", text="please verify you are human to continue")) == Challenge.GENERIC_BLOCK
