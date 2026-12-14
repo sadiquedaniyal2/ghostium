@@ -286,3 +286,50 @@ async def test_sticky_profile_keeps_session_per_run_does_not(tmp_path, monkeypat
     gb3, s3 = await _fake_session(tmp_path, monkeypatch, [], profile="p1", proxy_rotation="per_run")
     gb4, s4 = await _fake_session(tmp_path, monkeypatch, [], profile="p1", proxy_rotation="per_run")
     assert s3 != s4 != s1
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("http://user:pass@1.2.3.4:8080", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("user:pass@1.2.3.4:8080", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("1.2.3.4:8080@user:pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("1.2.3.4:8080:user:pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("user:pass:1.2.3.4:8080", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("gw.example.com:7000:user-zone-x:p:a:ss", ("http", "gw.example.com", 7000, "user-zone-x", "p:a:ss")),
+    ("user:p@ss@1.2.3.4:8080", ("http", "1.2.3.4", 8080, "user", "p@ss")),
+    ("socks5://1.2.3.4:1080:u:p", ("socks5", "1.2.3.4", 1080, "u", "p")),
+    ("socks://h.example.com:1080", ("socks5h", "h.example.com", 1080, None, None)),
+    ("socks4a://u@1.2.3.4:1080", ("socks4a", "1.2.3.4", 1080, "u", None)),
+    ("[2001:db8::1]:8080:u:p", ("http", "2001:db8::1", 8080, "u", "p")),
+    ("http://u:p@[2001:db8::1]:8080", ("http", "2001:db8::1", 8080, "u", "p")),
+    ("1.2.3.4 8080 user pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("1.2.3.4:8080 user:pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("1.2.3.4,8080,user,pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("1.2.3.4:8080|user|pass", ("http", "1.2.3.4", 8080, "user", "pass")),
+    ('  "1.2.3.4:8080:user:pass"  # home', ("http", "1.2.3.4", 8080, "user", "pass")),
+    ("\ufeff1.2.3.4:3128", ("http", "1.2.3.4", 3128, None, None)),
+    ("myproxy:8080:u:p", ("http", "myproxy", 8080, "u", "p")),
+    ("HTTP://H.EXAMPLE.COM:80/", ("http", "h.example.com", 80, None, None)),
+])
+def test_every_common_proxy_layout(line, expected):
+    p = Proxy.parse(line)
+    assert (p.scheme, p.host, p.port, p.username, p.password) == expected
+    assert Proxy.parse(p.url()) == p  # url() round-trips
+
+
+@pytest.mark.parametrize("bad", ["1.2.3.4:99999", "a:b:c:d", "", "   # just a comment"])
+def test_unparseable_lines_say_why(bad):
+    with pytest.raises(ValueError):
+        Proxy.parse(bad)
+
+
+async def test_socks4a_tunnel():
+    import fakeproxies
+    from ghostium.proxy.forwarder import open_tunnel
+
+    echo = await asyncio.start_server(lambda r, w: (w.write(b"hi"), w.close()), "127.0.0.1", 0)
+    eport = echo.sockets[0].getsockname()[1]
+    ports = await fakeproxies.start("198.51.100.1")
+    for scheme in ("socks4a", "socks4"):
+        r, w = await open_tunnel(Proxy.parse(f"{scheme}://u@127.0.0.1:{ports['socks4']}"), "localhost", eport)
+        assert await r.read(2) == b"hi"
+        w.close()

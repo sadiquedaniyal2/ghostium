@@ -127,10 +127,41 @@ async def _open_socks5_upstream(proxy: Proxy, host: str, port: int, timeout: flo
     return reader, writer
 
 
+async def _open_socks4_upstream(proxy: Proxy, host: str, port: int, timeout: float, remote_dns: bool):
+    """SOCKS4/4a. Hostnames go to the proxy (4a) unless local DNS is explicitly allowed."""
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(proxy.host, proxy.port, limit=_HEADER_LIMIT), timeout)
+    try:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and ip.version != 4:
+            raise UpstreamError("SOCKS4 cannot reach IPv6 addresses")
+        user = (proxy.username or "").encode() + b"\x00"
+        if ip is None and not remote_dns and proxy.scheme == "socks4":
+            infos = await asyncio.get_running_loop().getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+            ip = ipaddress.ip_address(infos[0][4][0])
+        if ip is None:  # 4a: 0.0.0.1 + hostname
+            req = b"\x04\x01" + port.to_bytes(2, "big") + b"\x00\x00\x00\x01" + user + host.encode("idna") + b"\x00"
+        else:
+            req = b"\x04\x01" + port.to_bytes(2, "big") + ip.packed + user
+        writer.write(req)
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.readexactly(8), timeout)
+        if reply[1] != 0x5A:
+            raise UpstreamError(f"SOCKS4: connect refused (code {reply[1]:#x})")
+    except BaseException:
+        writer.close()
+        raise
+    return reader, writer
+
+
 async def open_tunnel(proxy: Proxy | None, host: str, port: int, *, timeout: float = 20.0, remote_dns: bool = True):
     """Open a TCP stream to ``host:port`` through ``proxy`` (or directly if None)."""
     if proxy is None:
         return await asyncio.wait_for(asyncio.open_connection(host, port, limit=_HEADER_LIMIT), timeout)
+    if proxy.scheme in ("socks4", "socks4a"):
+        return await _open_socks4_upstream(proxy, host, port, timeout, remote_dns)
     if proxy.is_socks:
         return await _open_socks5_upstream(proxy, host, port, timeout, remote_dns)
     return await _open_http_upstream(proxy, host, port, timeout)

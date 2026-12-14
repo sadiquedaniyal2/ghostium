@@ -99,8 +99,14 @@ async def _proxy_check(a: argparse.Namespace) -> None:
         if not lines:
             return
     if a.country:
-        lines = [Proxy.parse(ln).with_session(country=a.country).url() if "{session}" in ln or Proxy.parse(ln).provider else ln
-                 for ln in lines]
+        def targeted(ln: str) -> str:
+            try:
+                p = Proxy.parse(ln)
+            except ValueError:
+                return ln  # reported as an unparseable line by the checker
+            return p.with_session(country=a.country).url() if p.rotatable else ln
+
+        lines = [targeted(ln) for ln in lines]
 
     done = 0
 

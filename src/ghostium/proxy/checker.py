@@ -219,12 +219,16 @@ async def check_many(proxies: Iterable[Proxy | str], *, concurrency: int = 50, t
             try:
                 r = await check_proxy(p, **kw)
                 if r.status in ("protocol_error", "tls_error", "error") and isinstance(p, str) and "://" not in p:
-                    # a bare host:port line: maybe it is SOCKS5, not HTTP
-                    host, port, *auth = p.strip().split(":")
-                    url = f"socks5h://{':'.join(auth) + '@' if auth else ''}{host}:{port}"
-                    r2 = await check_proxy(url, **kw)
-                    if r2.alive:
-                        r, r.detected = r2, url
+                    # no scheme given and HTTP did not work: maybe it is SOCKS
+                    from dataclasses import replace
+
+                    parsed = Proxy.parse(p)
+                    for scheme in ("socks5h", "socks4a"):
+                        url = replace(parsed, scheme=scheme).url()
+                        r2 = await check_proxy(url, **kw)
+                        if r2.alive:
+                            r, r.detected = r2, url
+                            break
             except Exception as e:  # noqa: BLE001 - a malformed line is a result, not a crash
                 r = CheckResult(str(p), status="error", error=str(e)[:120])
             if on_result:

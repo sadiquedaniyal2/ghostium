@@ -64,6 +64,24 @@ async def socks5(r, w):
     except Exception:
         w.close()
 
+async def socks4(r, w):
+    try:
+        head = await r.readexactly(8)
+        if head[0] != 4:
+            w.close(); return
+        port = struct.unpack(">H", head[2:4])[0]
+        await r.readuntil(b"\x00")  # user id
+        if head[4:7] == b"\x00\x00\x00" and head[7] != 0:  # 4a: hostname follows
+            host = (await r.readuntil(b"\x00"))[:-1].decode()
+        else:
+            host = socket.inet_ntoa(head[4:8])
+        ur, uw = await asyncio.open_connection(host, port)
+        w.write(b"\x00\x5a" + b"\x00" * 6); await w.drain()
+        await asyncio.gather(pipe(r, uw), pipe(ur, w))
+    except Exception:
+        w.close()
+
+
 async def start(real_ip: str):
     specs = {
         "good": http_proxy(),
@@ -73,6 +91,7 @@ async def start(real_ip: str):
         "refuses": http_proxy(refuse_connect=True),
         "hang": hang,
         "socks": socks5,
+        "socks4": socks4,
     }
     ports = {}
     for name, h in specs.items():
