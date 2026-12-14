@@ -72,6 +72,15 @@ async def test_attach_to_running_browser_leaves_it_running(server):
                 await page.goto(server + "/widgets.html")
                 await page.human.type("#text", "attached")
                 assert await page.input_value("#text") == "attached"
+            # a tab opened by another CDP tool (nodriver, truedriver, Puppeteer), found by its target id
+            other = await owner.new_page()
+            cdp = await other.context.new_cdp_session(other)
+            target_id = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+            async with Ghostium(cdp_url=f"http://127.0.0.1:{port}", handle_challenges=False) as ghost:
+                page = await ghost.page_for(target_id)
+                await page.goto(server + "/widgets.html")
+                await page.human.type("#text", "same tab")
+                assert await other.input_value("#text") == "same tab"
             assert owner.is_connected()  # still running after ghost.close()
             assert (await owner.new_page()) is not None
         finally:

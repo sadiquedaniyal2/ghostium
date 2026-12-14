@@ -91,6 +91,7 @@ same API, no `await`.
 |---|---|
 | Playwright / Patchright code | `page = ghostium.humanize(page)` |
 | A browser that's already running (your Chrome, an antidetect or cloud browser) | `Ghostium(cdp_url="http://127.0.0.1:9222")` |
+| nodriver / truedriver / Puppeteer (raw CDP) | `page = await ghost.page_for(tab.target.target_id)` after `cdp_url` attach |
 | A plain, non-async script | `from ghostium.sync import Ghostium` |
 | Selenium, `requests`, curl, any language | `ghostium proxy serve proxies.txt` → use `http://127.0.0.1:8899` |
 

@@ -591,6 +591,27 @@ class Ghostium:
         human = Human(page, input=self._resolve_input(), persona=self.persona, display=self._display_name)
         return GhostPage(page, human, self)
 
+    async def page_for(self, target_id: str) -> GhostPage:
+        """The tab with this CDP target id, ready for ``.human``. For tools that drive the same
+        browser over CDP (nodriver, truedriver, Puppeteer, ...)::
+
+            ghost = await Ghostium(cdp_url=f"http://{driver.config.host}:{driver.config.port}").start()
+            page = await ghost.page_for(tab.target.target_id)    # nodriver / truedriver tab
+        """
+        if self.context is None:
+            raise RuntimeError("call `await ghost.start()` first")
+        contexts = self._browser.contexts if self._browser is not None else [self.context]
+        for ctx in contexts:
+            for page in ctx.pages:
+                cdp = await ctx.new_cdp_session(page)
+                try:
+                    info = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+                finally:
+                    await cdp.detach()
+                if info["targetId"] == target_id:
+                    return self.wrap(page)
+        raise LookupError(f"no tab with target id {target_id!r} in this browser")
+
     async def new_page(self) -> GhostPage:
         # Always use a fresh tab: on the launch tab's first navigation Chrome reports
         # outerWidth/outerHeight/screenX/screenY as 0 to early scripts (real user

@@ -149,6 +149,15 @@ async with Ghostium(cdp_url="http://127.0.0.1:9222") as ghost:
 - `ws://...` endpoints work too (what antidetect and cloud browsers usually hand out).
 - Chrome only allows a debug port on a non-default `--user-data-dir`.
 
+**nodriver, truedriver, Puppeteer or any CDP tool.** Keep your driver and attach Ghostium to
+the same browser. Then use `.human` on your own tab:
+
+```python
+ghost = await Ghostium(cdp_url=f"http://{driver.config.host}:{driver.config.port}").start()
+page = await ghost.page_for(tab.target.target_id)   # your nodriver/truedriver tab
+await page.human.click("#login")                    # your driver keeps working on the same tab
+```
+
 ### 3.3 `ghostium.sync`: no async
 
 Every method of `Ghostium`, `GhostiumPool`, pages, locators, `page.human` and responses
