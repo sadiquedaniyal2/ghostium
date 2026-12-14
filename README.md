@@ -33,6 +33,10 @@ Playwright) and works with stock Chrome or any Chromium stealth build
 (e.g. [Clearcote](https://github.com/clearcotelabs/clearcote-browser)). The full
 Playwright API stays available.
 
+> **Platforms:** Windows is the supported platform (real OS input, all features tested).
+> Linux works with CDP input and has a tested X11/Xvfb input path, but is still in
+> progress (no WebGL on virtual displays yet). macOS: CDP input only.
+>
 > Status: pre-alpha (Phase 1). See [docs/DESIGN.md](docs/DESIGN.md) for the roadmap and
 > [docs/FINDINGS.md](docs/FINDINGS.md) for leaks we found in other stacks.
 
