@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from .dataset import Movement
+from ..paths import HOME as GHOSTIUM_HOME
 
 DT_MS = 10.0     # model step: 100 Hz (the pretraining data's native rate)
 STEP_SCALE = 10.0  # px per unit for steps
@@ -24,7 +25,7 @@ REM_SCALE = 200.0  # px per unit for the remaining vector
 K = 12           # mixture components
 NIN = 9
 MAX_STEPS = 450
-MODEL_DIR = Path.home() / ".ghostium" / "models"
+MODEL_DIR = GHOSTIUM_HOME / "models"
 
 
 def _torch():

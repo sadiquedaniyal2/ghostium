@@ -12,9 +12,15 @@ automation caught:
 - **Human behavior models.** Fitts's-law timing, minimum-jerk velocity, corrective
   sub-movements, tremor, keystroke dynamics and wheel or trackpad scrolling. Each
   profile keeps a stable persona.
-- **Proxy integration.** HTTP, HTTPS and SOCKS5 with auth go through a local forwarder:
-  no auth popups, rotation without restarting the browser, sticky sessions, ban
-  cooldowns, health checks, and remote DNS by default.
+- **Proxy integration.** HTTP, HTTPS, SOCKS4 and SOCKS5 with auth, in any list format, go
+  through a local forwarder. That means:
+  - no auth popups and remote DNS;
+  - rotation without restarting the browser;
+  - for residential gateways, sessions, country and IP cooldown;
+  - a checker for dead or alive, anonymity, and residential vs datacenter.
+- **Drops into existing code.** `humanize(page)` upgrades a Playwright page you already
+  have. `cdp_url` attaches to a running browser, and `ghostium.sync` covers non-async
+  scripts.
 - **Coherence engine.** Timezone and geolocation are set from the proxy's real exit IP
   before the first page loads (content language too, if you ask for it).
 - **Hard widgets that just work.** `page.human.select()` handles native selects, ARIA
@@ -33,21 +39,22 @@ Playwright) and works with stock Chrome or any Chromium stealth build
 (e.g. [Clearcote](https://github.com/clearcotelabs/clearcote-browser)). The full
 Playwright API stays available.
 
-> **Platforms:** Windows is the supported platform (real OS input, all features tested).
-> Linux works with CDP input and has a tested X11/Xvfb input path, but is still in
-> progress (no WebGL on virtual displays yet). macOS: CDP input only.
+> **Platforms:** Windows is fully supported (every feature tested, OS input included).
+> Linux works with CDP input and has a tested X11/Xvfb path, still in progress (no WebGL on
+> virtual displays yet). macOS: CDP input only.
 >
-> Status: pre-alpha (Phase 1). See [docs/DESIGN.md](docs/DESIGN.md) for the roadmap and
-> [docs/FINDINGS.md](docs/FINDINGS.md) for leaks we found in other stacks.
+> **Docs:** [the guide](docs/GUIDE.md) covers every option, proxies, detection, and
+> integration. [FINDINGS](docs/FINDINGS.md) lists the leaks we found and measured, and
+> [DESIGN](docs/DESIGN.md) covers architecture and roadmap.
 
 ## Install
 
 ```bash
-pip install -e .            # from a clone
-python scripts/build_native.py   # optional: native C input module (needs `pip install ziglang`)
+pip install git+https://github.com/sadiquedaniyal2/ghostium
+ghostium doctor        # checks Chrome, input and network, and says how to fix what's missing
 ```
 
-Requires Google Chrome installed (or pass `engine="path/to/chromium"`).
+Needs Python 3.10+ and Google Chrome (or `engine="path/to/any/chromium"`).
 
 ## Quick start
 
@@ -56,110 +63,74 @@ import asyncio
 from ghostium import Ghostium
 
 async def main():
-    async with Ghostium(proxy="socks5://user:pass@host:1080", profile="shop-1") as gb:
-        page = await gb.new_page()
-        await page.goto("https://example.com")           # waits out interstitials
+    async with Ghostium(proxy="host:port:user:pass", profile="shop-1") as ghost:
+        page = await ghost.new_page()
+        await page.goto("https://example.com")           # waits out "checking your browser" pages
         await page.human.click("text=Sign in")
         await page.human.type("#email", "me@example.com")
-        await page.human.select("#country", "Pakistan")   # any dropdown widget
+        await page.human.select("#country", "Pakistan")   # native, React, virtualized, any dropdown
         await page.human.scroll_by(1200)
-        print(await page.title())                         # full Playwright API
+        print(await page.title())                         # the full Playwright API is still there
 
 asyncio.run(main())
 ```
+
+No async in your script? `from ghostium.sync import Ghostium` gives the same API without `await`.
+
+## Add it to automation you already have
+
+| You have | One line |
+|---|---|
+| Playwright / Patchright code | `page = ghostium.humanize(page)`: your page gains `.human` and challenge handling |
+| A running browser (your Chrome, an antidetect or cloud browser) | `Ghostium(cdp_url="http://127.0.0.1:9222")` drives it and leaves it running |
+| A plain, non-async script | `from ghostium.sync import Ghostium` |
+| Selenium, `requests`, curl, any language | `ghostium proxy serve proxies.txt` gives a local no-auth proxy with rotation |
+
+```python
+import ghostium
+
+page = ghostium.humanize(await my_browser.new_page())     # nothing else changes
+await page.human.type("#search", "hello")
+```
+
+See [guide §3](docs/GUIDE.md#3-add-ghostium-to-existing-automation) and
+[examples/07](examples/07_add_to_existing_code.py), [08](examples/08_no_async.py), [09](examples/09_proxy_for_any_tool.py).
+
+## Your mouse stays yours
+
+The default input is CDP. Trusted events go straight into the tab, so you keep using your
+computer while sessions run, as many in parallel as you like. We compared CDP input with real
+hardware input field by field, and pages can't tell them apart ([F-004](docs/FINDINGS.md)). The
+common "CDP is attached" console checks fire identically in plain Chrome with no debugger
+attached, so they are no signal ([F-008](docs/FINDINGS.md)). What gets bots caught is how they
+move, and that's what the behaviour models fix. `input="os"` uses real OS input instead.
+
+## Capture network traffic
+
+```python
+page.on("response", on_response)        # every request and response of the tab, incl. fetch/XHR
+```
+
+Reading traffic uses the Network domain the driver already has on, so it adds nothing a page
+can observe (measured, [F-008](docs/FINDINGS.md)). See [examples/06](examples/06_capture_requests.py).
 
 ## Options (all optional)
 
 | Option | Default | Notes |
 |---|---|---|
-| `proxy` | None | URL, `"host:port:user:pass"`, a list, a proxies file, or a `ProxyPool`. `{session}` in the username gets a sticky session id |
-| `profile` | throwaway | Persistent identity: cookies, storage, persona, bound proxy, geo |
-| `engine` | `"chrome"` | `"chrome"`, `"chromium"`, `"msedge"`, `"brave"`, or a path to any Chromium build |
-| `input` | `"auto"` | Auto = `"cdp"`: trusted events straight into the tab, your mouse and keyboard stay free. `"os"`: real OS input (moves your actual cursor). Auto picks OS only on a private Linux virtual display |
-| `navigate` | `"auto"` | `"address_bar"` (types the URL like a person, OS mode) or `"cdp"` |
-| `headless` | False | Headful is far less detectable |
-| `coherence` | True | Align timezone and geolocation with the exit IP |
-| `match_language` | False | Also use the exit country's content language (pages, workers and headers alike; menus keep yours). Off: the browser keeps its own language, so sites stay in English and text-based steps don't break. Or set `locale="de-DE"` |
-| `grant_geolocation` | False | Pre-allow location access. Off, the permission reads "prompt" as on a real fresh browser |
-| `handle_challenges` | True | After `goto()`, wait out checks and hand off visible puzzles |
-| `on_challenge` | log | `callback(kind, url)` when a person is needed (notify yourself) |
-| `persona` | random | `Persona(speed=…, wpm=…, hz=…, scroll_device=…)` |
+| `proxy` | None | Any format (`host:port:user:pass`, URL, SOCKS4/5, IPv6, ...), a list, a file, or a `ProxyPool` |
+| `profile` | throwaway | Persistent identity: cookies, storage, persona, bound proxy session, geo |
+| `engine` | `"chrome"` | `"chrome"`, `"msedge"`, `"brave"`, `"chromium"`, or a path to any Chromium build |
+| `input` | `"auto"` | `"cdp"`: your mouse and keyboard stay free. `"os"`: real OS input |
+| `headless` | False | Headless tells are cleaned, but headed is still better |
+| `coherence` | True | Timezone and geolocation from the exit IP |
+| `match_language` | False | Off: the browser keeps its own language (sites stay English, text selectors keep working) |
+| `proxy_country` / `proxy_rotation` / `ip_cooldown_minutes` | None / `"sticky"` / 0 | Residential gateway control |
+| `handle_challenges` | True | Wait out checks; hand visible puzzles to a person via `on_challenge` |
+| `cdp_url` | None | Attach to a running browser instead of launching one |
 
-You can load everything from JSON with `Ghostium.from_config("config.json")`.
-
-> With `input="os"` the real cursor moves. Don't use the mouse or keyboard while a
-> session runs. The default `cdp` mode never touches them.
-
-## Learned behavior (train on your own movement)
-
-```bash
-pip install -e ".[train]"
-ghostium record          # a 10-minute click-and-type game in your normal browser
-ghostium train           # trains a ~0.3M-param generator (GPU if available), exports ONNX
-ghostium eval-behavior   # detector AUC: you vs rule-based vs learned (0.5 = indistinguishable)
-```
-
-To learn from many people before learning from you, pretrain on the
-[Boğaziçi Mouse Dynamics dataset](https://data.mendeley.com/datasets/w6cxr8yc7p/1)
-(Kılıç, Bilge, Bayram, Yüksel, *Data in Brief* 2021, CC BY 4.0). It has 19 people
-and about 200k point-and-click movements. Run:
-
-```bash
-ghostium train --pretrain path/to/boun-mouse-dynamics-dataset
-```
-
-With `--pretrain`, Ghostium trains a **step-by-step model** instead of the whole-path
-one. Every 10 ms a small GRU looks at the last step, the distance left to the target
-and the time elapsed. It then samples the next pixel step from a 12-way mixture, so
-micro-pauses, corrections and overshoots stay in the motion instead of being averaged
-away. The approach follows Graves' handwriting generator. Your recordings still set
-the click timing and the mouse sensor's behavior.
-
-Two people are held out of training, and the model is tested against them, to check
-that it moves like *a* human and not only like you. A detector cross-validated on 22
-motion features gives these AUCs (0.5 = indistinguishable):
-
-| Mouse model | vs unseen people | vs you |
-|---|---|---|
-| Rule-based | 0.997 | 0.992 |
-| Whole-path model, your data only | 1.000 | 0.933 |
-| **Step-by-step model, 19 people** | **0.751** | **0.860** |
-
-Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
-on the CPU in under a millisecond per movement. Pointer events are emitted at the
-persona's mouse report rate (125 Hz to 8 kHz), because pages can see every report
-through `getCoalescedEvents()`. Click hold time, the pause before a click and sensor
-timing are fitted from your recordings too.
-
-### Typing model
-
-```bash
-ghostium train-keys --data path/to/Keystrokes.zip
-```
-
-This trains on the [Aalto 136M Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/)
-dataset (168,000 typists). For every key it learns how long the key is held and the gap to
-the next press. Both depend on the key pair, on Shift, and on the typist's speed and
-consistency, and hold time and gap are correlated with each other. Each session then types
-like one real typist at the persona's WPM, with these behaviors:
-
-- Plain keys overlap, so the next key often goes down before the last one comes up.
-- Shift is pressed and released as its own key, with real lead and lag times.
-- No key is ever left stuck down.
-
-The Aalto data is licensed for non-commercial use with attribution (Dhakal, Feit,
-Kristensson, Oulasvirta, CHI 2018). Because of that the weights are trained on your
-machine and never shipped. Without a trained model, Ghostium falls back to rule-based
-timing.
-
-## Linux: invisible headful sessions
-
-```python
-Ghostium(display="virtual")   # private Xvfb per session + real X11 input (XTest)
-```
-
-Each session gets its own X server, so headless tells are gone, OS-level input never
-touches your desktop, and sessions run in parallel. Works on servers and in WSL2.
+Every option is in [guide §13](docs/GUIDE.md#13-configuration-logging-files-on-disk).
+`Ghostium.from_config("ghostium.json")` loads them from JSON, and `GHOSTIUM_HOME` moves the data folder.
 
 ## Proxy pools
 
@@ -250,13 +221,86 @@ async with GhostiumPool(size=3, proxy=ProxyPool.from_file("proxies.txt"), profil
 Each worker is a separate browser with its own profile, persona and sticky proxy.
 Parallel sessions use CDP input, since there is only one real cursor.
 
+## Linux: invisible headful sessions
+
+```python
+Ghostium(display="virtual")   # private Xvfb per session + real X11 input (XTest)
+```
+
+Each session gets its own X server, so headless tells are gone, OS-level input never
+touches your desktop, and sessions run in parallel. Works on servers and in WSL2.
+
+## Learned behavior (train on your own movement)
+
+```bash
+pip install -e ".[train]"
+ghostium record          # a 10-minute click-and-type game in your normal browser
+ghostium train           # trains a ~0.3M-param generator (GPU if available), exports ONNX
+ghostium eval-behavior   # detector AUC: you vs rule-based vs learned (0.5 = indistinguishable)
+```
+
+To learn from many people before learning from you, pretrain on the
+[Boğaziçi Mouse Dynamics dataset](https://data.mendeley.com/datasets/w6cxr8yc7p/1)
+(Kılıç, Bilge, Bayram, Yüksel, *Data in Brief* 2021, CC BY 4.0). It has 19 people
+and about 200k point-and-click movements. Run:
+
+```bash
+ghostium train --pretrain path/to/boun-mouse-dynamics-dataset
+```
+
+With `--pretrain`, Ghostium trains a **step-by-step model** instead of the whole-path
+one. Every 10 ms a small GRU looks at the last step, the distance left to the target
+and the time elapsed. It then samples the next pixel step from a 12-way mixture, so
+micro-pauses, corrections and overshoots stay in the motion instead of being averaged
+away. The approach follows Graves' handwriting generator. Your recordings still set
+the click timing and the mouse sensor's behavior.
+
+Two people are held out of training, and the model is tested against them, to check
+that it moves like *a* human and not only like you. A detector cross-validated on 22
+motion features gives these AUCs (0.5 = indistinguishable):
+
+| Mouse model | vs unseen people | vs you |
+|---|---|---|
+| Rule-based | 0.997 | 0.992 |
+| Whole-path model, your data only | 1.000 | 0.933 |
+| **Step-by-step model, 19 people** | **0.751** | **0.860** |
+
+Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
+on the CPU in under a millisecond per movement. Pointer events are emitted at the
+persona's mouse report rate (125 Hz to 8 kHz), because pages can see every report
+through `getCoalescedEvents()`. Click hold time, the pause before a click and sensor
+timing are fitted from your recordings too.
+
+### Typing model
+
+```bash
+ghostium train-keys --data path/to/Keystrokes.zip
+```
+
+This trains on the [Aalto 136M Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/)
+dataset (168,000 typists). For every key it learns how long the key is held and the gap to
+the next press. Both depend on the key pair, on Shift, and on the typist's speed and
+consistency, and hold time and gap are correlated with each other. Each session then types
+like one real typist at the persona's WPM, with these behaviors:
+
+- Plain keys overlap, so the next key often goes down before the last one comes up.
+- Shift is pressed and released as its own key, with real lead and lag times.
+- No key is ever left stuck down.
+
+The Aalto data is licensed for non-commercial use with attribution (Dhakal, Feit,
+Kristensson, Oulasvirta, CHI 2018). Because of that the weights are trained on your
+machine and never shipped. Without a trained model, Ghostium falls back to rule-based
+timing.
+
 ## CLI
 
 ```bash
+ghostium doctor                         # setup check with fixes
 ghostium launch https://example.com --proxy socks5://u:p@h:1080 --profile demo
 ghostium proxy check proxies.txt        # dead/alive (and why), ms, anonymity, residential/datacenter, country
 ghostium proxy check proxies.txt --site https://target.example --save-alive good.txt --only-type residential --max-ms 1500
 ghostium proxy check proxies.txt --out results.csv --deep   # + TCP/IP OS a site would see
+ghostium proxy serve proxies.txt --rotate connection   # local no-auth proxy for any tool, port 8899
 ghostium geo --proxy http://u:p@h:8080
 ghostium bench --contenders baseline,ghostium,patchright,playwright --public
 ghostium bench --targets my-sites.txt   # challenge rate on sites you are allowed to test
@@ -279,10 +323,17 @@ challenge rate on real targets, and behavior. See [docs/DESIGN.md §4](docs/DESI
 
 ## Examples
 
-See [examples/](examples/): quick start, proxy pools, dropdowns, challenge handoff, and
-`examples/06_capture_requests.py` reads a site's own API responses (no page-visible trace, F-008), and
-`python examples/05_watch_it_work.py`: a live demo page that draws the mouse path and shows
-typing rhythm and trusted-event counts while Ghostium fills in a form (React dropdowns included).
+| | |
+|---|---|
+| [01_quickstart](examples/01_quickstart.py) | Open, click, read |
+| [02_proxy_pool](examples/02_proxy_pool.py) | Pools, sticky sessions, rotation |
+| [03_dropdowns](examples/03_dropdowns.py) | A real React Select |
+| [04_challenge_handoff](examples/04_challenge_handoff.py) | Hand a CAPTCHA to a person, then carry on |
+| [05_watch_it_work](examples/05_watch_it_work.py) | Live demo page: mouse path, typing rhythm, trusted-event counter, React dropdowns |
+| [06_capture_requests](examples/06_capture_requests.py) | Read a site's own API responses |
+| [07_add_to_existing_code](examples/07_add_to_existing_code.py) | `humanize()` and `cdp_url` |
+| [08_no_async](examples/08_no_async.py) | The blocking API |
+| [09_proxy_for_any_tool](examples/09_proxy_for_any_tool.py) | Proxy handling for Selenium, requests, curl |
 
 ## Responsible use
 

@@ -17,8 +17,9 @@ import numpy as np
 
 from .dataset import DATA_DIR, T, Movement, condition, decanonicalize, extract_movements, load_events, to_arrays
 from .features import FEATURE_NAMES, feature_matrix
+from ..paths import HOME as GHOSTIUM_HOME
 
-MODEL_DIR = Path.home() / ".ghostium" / "models"
+MODEL_DIR = GHOSTIUM_HOME / "models"
 Z = 16
 
 

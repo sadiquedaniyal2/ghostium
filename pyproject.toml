@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghostium"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Engine-agnostic stealth browser automation: OS-level human input, proxy coherence, hard-widget interaction, and an open detection benchmark."
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,10 +12,15 @@ requires-python = ">=3.10"
 authors = [{ name = "Ghostium contributors" }]
 keywords = ["browser-automation", "stealth", "playwright", "scraping", "anti-detect", "proxy"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
   "Framework :: AsyncIO",
   "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Typing :: Typed",
   "Topic :: Internet :: WWW/HTTP :: Browsers",
   "Topic :: Software Development :: Testing",
 ]
@@ -28,6 +33,11 @@ dependencies = [
 learned = ["onnxruntime>=1.17", "numpy>=1.26"]          # run the learned mouse model (CPU)
 train = ["torch>=2.4", "onnx>=1.16", "onnxruntime>=1.17", "numpy>=1.26"]  # record + train your own
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.urls]
+Homepage = "https://github.com/sadiquedaniyal2/ghostium"
+Documentation = "https://github.com/sadiquedaniyal2/ghostium/tree/main/docs"
+Issues = "https://github.com/sadiquedaniyal2/ghostium/issues"
 
 [project.scripts]
 ghostium = "ghostium.cli:main"

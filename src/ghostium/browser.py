@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import random
 import shutil
 import sys
@@ -22,8 +24,12 @@ from . import challenges
 from .geo import GeoInfo, lookup_exit
 from .human import Human, Persona
 from .proxy import Proxy, ProxyForwarder, ProxyPool
+from .paths import HOME as GHOSTIUM_HOME
 
-DEFAULT_HOME = Path.home() / ".ghostium"
+log = logging.getLogger("ghostium")
+
+# profiles, models, IP history; GHOSTIUM_HOME moves it (e.g. onto a data volume)
+DEFAULT_HOME = GHOSTIUM_HOME
 # (channel, executable) -> the UA string that browser reports when headed
 _UA_CACHE: dict[tuple, str | None] = {}
 
@@ -268,6 +274,11 @@ class Ghostium:
         proxy_session_minutes: ask the provider to hold each IP this long (where supported).
         ip_cooldown_minutes: 0 = exit IPs may be reused. Otherwise a gateway session whose
             exit IP was used by another session within this many minutes is re-rolled.
+        cdp_url: attach to a browser that is already running (``http://127.0.0.1:9222`` from
+            ``chrome --remote-debugging-port=9222``, an antidetect browser's debug port, or a
+            ``ws://`` endpoint) instead of launching one. Its own profile, proxy and fingerprint
+            are kept; launch options (proxy, profile, engine, timezone ...) are ignored.
+            ``close()`` disconnects and leaves that browser running.
     """
 
     proxy: str | Proxy | ProxyPool | list | None = None
@@ -293,6 +304,7 @@ class Ghostium:
     ip_cooldown_minutes: float = 0.0
     extra_args: list[str] = field(default_factory=list)
     home: Path = DEFAULT_HOME
+    cdp_url: str | None = None
 
     # runtime state
     context: Any = field(default=None, init=False, repr=False)
@@ -303,6 +315,7 @@ class Ghostium:
     _profile: Profile | None = field(default=None, init=False, repr=False)
     _tmpdir: str | None = field(default=None, init=False, repr=False)
     _vdisplay: Any = field(default=None, init=False, repr=False)
+    _browser: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         # ergonomic proxy inputs: a list of URLs, or a path to a proxies file
@@ -410,6 +423,10 @@ class Ghostium:
     async def start(self) -> Ghostium:
         from patchright.async_api import async_playwright
 
+        if self.context is not None:
+            return self
+        if self.cdp_url:
+            return await self._attach(async_playwright)
         if self.profile:
             self._profile = Profile.load_or_create(self.profile, self.home)
             user_data_dir = str(self._profile.user_data_dir)
@@ -503,6 +520,28 @@ class Ghostium:
         self.context = await self._pw.chromium.launch_persistent_context(**launch)
         return self
 
+    async def _attach(self, async_playwright) -> Ghostium:
+        ignored = [n for n in ("proxy", "profile", "timezone", "locale", "proxy_country", "display")
+                   if getattr(self, n)]
+        if ignored:
+            log.warning("cdp_url: the running browser keeps its own settings; ignoring %s", ", ".join(ignored))
+        self.persona = self.persona or Persona.random()
+        self._pw = await async_playwright().start()
+        try:
+            self._browser = await self._pw.chromium.connect_over_cdp(self.cdp_url)
+        except Exception:
+            await self._pw.stop()
+            self._pw = None
+            raise
+        contexts = self._browser.contexts
+        self.context = contexts[0] if contexts else await self._browser.new_context(no_viewport=True)
+        return self
+
+    @property
+    def attached(self) -> bool:
+        """True when driving a browser Ghostium did not launch (``cdp_url``)."""
+        return self._browser is not None
+
     async def _headed_ua(self, launch: dict) -> str | None:
         key = (launch.get("channel"), launch.get("executable_path"))
         if key not in _UA_CACHE:
@@ -527,6 +566,10 @@ class Ghostium:
         return _UA_CACHE[key]
 
     async def close(self) -> None:
+        if self._browser is not None:
+            # attached: leave the user's browser and tabs alone, only drop the connection
+            self.context = None
+            self._browser = None
         if self.context is not None:
             await self.context.close()
             self.context = None
@@ -552,7 +595,10 @@ class Ghostium:
         # Always use a fresh tab: on the launch tab's first navigation Chrome reports
         # outerWidth/outerHeight/screenX/screenY as 0 to early scripts (real user
         # launches don't), so we retire the initial tab instead of reusing it.
-        initial = [p for p in self.context.pages if p.url in ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")]
+        if self.context is None:
+            raise RuntimeError("call `await ghost.start()` (or use `async with Ghostium(...)`) first")
+        initial = [] if self.attached else [
+            p for p in self.context.pages if p.url in ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")]
         page = await self.context.new_page()
         for p in initial:
             await p.close()
@@ -595,3 +641,30 @@ class Ghostium:
             challenges.Challenge.GENERIC_BLOCK, challenges.Challenge.KASADA,
         }:
             self.proxy.report_ban(self._upstream)
+
+
+def humanize(page, **options) -> GhostPage:
+    """Add Ghostium to a page your own code already opened.
+
+    Works with any Playwright or Patchright Chromium page (async API)::
+
+        page = await my_context.new_page()           # your existing setup
+        page = ghostium.humanize(page)                 # same page, plus .human / .challenge
+        await page.goto("https://example.com")         # every Playwright method still works
+        await page.human.click("text=Sign in")
+
+    ``options`` are ``Ghostium`` options that apply to an existing page: ``input``,
+    ``persona``, ``handle_challenges``, ``click_checkboxes``, ``on_challenge``, ``navigate``.
+    Launch options (proxy, profile, ...) have no effect here: the browser already exists.
+    Must be called inside a running event loop.
+    """
+    if isinstance(page, GhostPage):
+        return page
+    allowed = {"input", "persona", "handle_challenges", "click_checkboxes", "on_challenge", "navigate",
+               "display"}
+    unknown = set(options) - allowed
+    if unknown:
+        raise TypeError(f"humanize() does not take {sorted(unknown)}; allowed: {sorted(allowed)}")
+    owner = Ghostium(rotate_on_block=False, **options)
+    owner.persona = owner.persona or Persona.random()
+    return owner.wrap(page)

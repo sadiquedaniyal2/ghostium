@@ -14,9 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from ..paths import HOME as GHOSTIUM_HOME
 
 T = 48  # canonical resolution (samples per movement)
-DATA_DIR = Path.home() / ".ghostium" / "data"
+DATA_DIR = GHOSTIUM_HOME / "data"
 
 
 @dataclass

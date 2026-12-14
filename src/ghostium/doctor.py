@@ -11,9 +11,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from .paths import HOME as GHOSTIUM_HOME
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
-HOME = Path.home() / ".ghostium"
+HOME = GHOSTIUM_HOME
 
 
 @dataclass

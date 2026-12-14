@@ -23,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from ..human.keyboard import US_LAYOUT
-MODEL_DIR = Path.home() / ".ghostium" / "models"
-AALTO_ZIP = Path.home() / ".ghostium" / "datasets" / "aalto-keystrokes.zip"
+from ..paths import HOME as GHOSTIUM_HOME
+
+MODEL_DIR = GHOSTIUM_HOME / "models"
+AALTO_ZIP = GHOSTIUM_HOME / "datasets" / "aalto-keystrokes.zip"
 CODES = ["<s>"] + sorted({code for code, _ in US_LAYOUT.values()})
 CODE_ID = {c: i for i, c in enumerate(CODES)}
 # prev_shift, cur_shift, word_start, position in word + typist style:

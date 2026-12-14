@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.1.0 (first public release)
+
+**Use it anywhere**
+- `ghostium.humanize(page)` adds human input and challenge handling to a Playwright/Patchright page you already have.
+- `Ghostium(cdp_url=...)` drives a browser that is already running (your Chrome, an antidetect or cloud browser) and leaves it running on close.
+- `ghostium.sync` is the whole API without async/await. Event handlers and `expect_*` work.
+- `ghostium proxy serve` is a local no-auth proxy in front of your proxies, with rotation per connection or by interval, for Selenium, requests, curl or any language. `ProxyForwarder(per_connection=...)` does the same in-process.
+- `GHOSTIUM_HOME` moves the data folder.
+
+**Input and behaviour**
+- CDP input is the default: your mouse and keyboard stay free, and the events match hardware input field for field (F-004). Real OS input (Windows `SendInput` via a C module, Linux XTest) is opt-in.
+- Human mouse paths, typing at a persona WPM (50-100), and wheel or trackpad scrolling. Optional models trained on your own movement and typing.
+- `page.human.select()`: native selects, React Select / MUI / ARIA comboboxes, portals, virtualized lists (sorted-list jumps, scrollbar drag on any scrollbar style), async search, Shadow DOM.
+
+**Network and identity**
+- Proxies in every common list format (HTTP/HTTPS/SOCKS4/4a/5/5h, IPv6), through a local forwarder: no auth popups, remote DNS, live rotation.
+- Residential gateways (Bright Data, Oxylabs, Decodo, IPRoyal, SOAX, NetNut, or a `{session}` template): sessions, country targeting with exit check, sticky or per-run rotation, optional IP cooldown in minutes.
+- `ghostium proxy check`: dead/alive and why, latency, anonymity, residential vs datacenter, country, TCP/IP OS, per-site blocks.
+- Timezone and geolocation follow the exit IP. The language stays the browser's own unless you ask. WebRTC can't leak around the proxy (F-006). Headless tells removed (F-005).
+- Request and response capture that leaves no page-visible trace (F-008).
+
+**Challenges**
+- Detects 16 challenge and CAPTCHA types, waits out automatic checks, clicks checkboxes like a person, and hands real puzzles to a human. No solving.
+
+**Ops**
+- `GhostiumPool` for parallel sessions. `ghostium doctor` checks your setup. StealthBench compares stacks with real Chrome.

@@ -184,8 +184,12 @@ class ProxyForwarder:
         port: int = 0,
         remote_dns: bool = True,
         on_upstream_error: Callable[[Proxy, Exception], None] | None = None,
+        per_connection: Callable[[], Proxy | None] | None = None,
     ) -> None:
+        """``per_connection``: called for every new client connection to choose its
+        upstream (e.g. a fresh gateway session each time); overrides ``upstream``."""
         self.upstream = Proxy.parse(upstream) if upstream is not None else None
+        self.per_connection = per_connection
         self.host = host
         self.port = port
         self.remote_dns = remote_dns
@@ -232,7 +236,7 @@ class ProxyForwarder:
         self.stats.active += 1
         self._writers.add(c_writer)
         u_writer: asyncio.StreamWriter | None = None
-        upstream = self.upstream
+        upstream = self.per_connection() if self.per_connection else self.upstream
         try:
             try:
                 head = await c_reader.readuntil(b"\r\n\r\n")

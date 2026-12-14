@@ -70,17 +70,65 @@ async def _sample_gateway(proxy, n: int, country: str | None) -> None:
     }))
 
 
+def _read_targets(targets: list[str]) -> list[str]:
+    lines: list[str] = []
+    for t in targets:
+        if Path(t).is_file():
+            lines += [ln.strip() for ln in Path(t).read_text(encoding="utf-8-sig").splitlines()
+                      if ln.strip() and not ln.lstrip().startswith("#")]
+        else:
+            lines.append(t)
+    return lines
+
+
+async def _proxy_serve(a: argparse.Namespace) -> None:
+    """A plain local HTTP proxy in front of authenticated / SOCKS / rotating upstreams, for
+    tools that can't do proxy auth (Selenium, Chrome flags) or any language's HTTP client."""
+    import time
+
+    from .proxy import ProxyForwarder, ProxyPool
+
+    lines = _read_targets(a.target)
+    try:
+        pool = ProxyPool.from_list(lines, country=a.country, session_minutes=a.session_minutes,
+                                   strategy="random" if a.random else "round_robin")
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
+    if a.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"warning: listening on {a.host}: anyone who can reach this port can use your proxy",
+              file=sys.stderr)
+
+    per_conn = None
+    if a.rotate == "connection":
+        def per_conn():
+            return pool.acquire()
+
+    fwd = ProxyForwarder(None if per_conn else pool.acquire(), host=a.host, port=a.port,
+                         on_upstream_error=lambda p, e: pool.report_failure(p), per_connection=per_conn)
+    await fwd.start()
+    print(f"ghostium proxy: {fwd.url}  ({len(pool.proxies)} upstream{'s' if len(pool.proxies) != 1 else ''}, "
+          f"rotate: {a.rotate}{f' every {a.every:g} s' if a.rotate == 'interval' else ''})")
+    if fwd.upstream is not None:
+        print(f"  upstream: {fwd.upstream.url(redact=True)}")
+    print("  use it as an http proxy without credentials; Ctrl+C stops", flush=True)
+    try:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(1)
+            if a.rotate == "interval" and time.monotonic() - last >= a.every:
+                fwd.set_upstream(pool.acquire())
+                last = time.monotonic()
+                print(f"  rotated -> {fwd.upstream.url(redact=True)}", flush=True)
+    finally:
+        await fwd.stop()
+
+
 async def _proxy_check(a: argparse.Namespace) -> None:
     from .proxy import Proxy
     from .proxy.checker import check_many
 
-    lines: list[str] = []
-    for t in a.target:
-        if Path(t).is_file():
-            lines += [ln.strip() for ln in Path(t).read_text(encoding="utf-8").splitlines()
-                      if ln.strip() and not ln.lstrip().startswith("#")]
-        else:
-            lines.append(t)
+    lines = _read_targets(a.target)
 
     # residential gateways: sample N sessions instead of one check
     if a.sessions > 1:
@@ -281,6 +329,18 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--sessions", type=int, default=1, help="for residential gateways: open N sessions, report unique IPs")
     c.add_argument("--country", help="two-letter country to target on residential gateways")
     c.set_defaults(fn=_proxy_check)
+    v = psub.add_parser("serve", help="local no-auth proxy in front of your proxies (for Selenium, requests, any tool)")
+    v.add_argument("target", nargs="+", help="proxy URLs / lines, or files of them")
+    v.add_argument("--port", type=int, default=8899)
+    v.add_argument("--host", default="127.0.0.1", help="listen address (keep 127.0.0.1 unless you mean to share it)")
+    v.add_argument("--rotate", choices=["never", "interval", "connection"], default="never",
+                   help="never: one upstream/session; interval: new one every --every seconds; "
+                        "connection: new one per client connection")
+    v.add_argument("--every", type=float, default=600.0, help="seconds between rotations with --rotate interval")
+    v.add_argument("--random", action="store_true", help="pick upstreams at random instead of in order")
+    v.add_argument("--country", help="two-letter country for residential gateways")
+    v.add_argument("--session-minutes", type=int, help="ask gateways to hold each IP this long")
+    v.set_defaults(fn=_proxy_serve)
 
     s = sub.add_parser("record", help="record your own mouse/typing behavior (training data)")
     s.add_argument("--no-browser", action="store_true", help="print the URL instead of opening it")

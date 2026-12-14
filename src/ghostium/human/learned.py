@@ -13,8 +13,9 @@ import os
 from pathlib import Path
 
 import numpy as np
+from ..paths import HOME as GHOSTIUM_HOME
 
-DEFAULT_MODEL = Path.home() / ".ghostium" / "models" / "mouse.onnx"
+DEFAULT_MODEL = GHOSTIUM_HOME / "models" / "mouse.onnx"
 
 
 class LearnedMouse:

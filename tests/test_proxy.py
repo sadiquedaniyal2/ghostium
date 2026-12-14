@@ -333,3 +333,18 @@ async def test_socks4a_tunnel():
         r, w = await open_tunnel(Proxy.parse(f"{scheme}://u@127.0.0.1:{ports['socks4']}"), "localhost", eport)
         assert await r.read(2) == b"hi"
         w.close()
+
+
+async def test_forwarder_per_connection_upstream_round_robins():
+    tsrv, tport = await _target_server()
+    seen1: list = []
+    seen2: list = []
+    h1, p1 = await _http_connect_server("a", "1", seen1)
+    h2, p2 = await _http_connect_server("b", "2", seen2)
+    pool = ProxyPool.from_list([f"http://a:1@127.0.0.1:{p1}", f"http://b:2@127.0.0.1:{p2}"])
+    async with tsrv, h1, h2:
+        async with ProxyForwarder(per_connection=pool.acquire) as fwd:
+            for _ in range(4):
+                assert b"hello-from-target" in await _fetch_via(fwd.port, "127.0.0.1", tport)
+    assert len(seen1) == 2 and len(seen2) == 2
+

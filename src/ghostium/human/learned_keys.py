@@ -12,8 +12,9 @@ import os
 from pathlib import Path
 
 import numpy as np
+from ..paths import HOME as GHOSTIUM_HOME
 
-DEFAULT_PATH = Path.home() / ".ghostium" / "models" / "keys.onnx"
+DEFAULT_PATH = GHOSTIUM_HOME / "models" / "keys.onnx"
 
 
 class LearnedKeys:
