@@ -105,6 +105,15 @@ async def _train_keys(a: argparse.Namespace) -> None:
     print(json.dumps(res, indent=2))
 
 
+async def _doctor(a: argparse.Namespace) -> None:
+    from . import doctor
+
+    checks = await doctor.run(launch=not a.quick, network=not a.quick)
+    print(doctor.report(checks))
+    if any(c.status == doctor.FAIL for c in checks):
+        raise SystemExit(1)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ghostium", description="Stealth browser automation")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -145,6 +154,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--typists", type=int, default=20000, help="how many typists to sample")
     s.add_argument("--epochs", type=int, default=6)
     s.set_defaults(fn=_train_keys)
+
+    s = sub.add_parser("doctor", help="check this machine's setup and how to fix what is missing")
+    s.add_argument("--quick", action="store_true", help="skip the browser launch and network checks")
+    s.set_defaults(fn=_doctor)
 
     s = sub.add_parser("eval-behavior", help="detector AUC: human vs rule-based vs learned movement")
     s.set_defaults(fn=_eval_behavior)

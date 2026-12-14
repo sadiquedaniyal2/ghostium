@@ -26,6 +26,7 @@ class LearnedKeys:
         meta = json.loads(Path(model_path).with_suffix(".json").read_text(encoding="utf-8"))
         self.code_id = {c: i for i, c in enumerate(meta["codes"])}
         self.rho = meta["rho"]
+        self.sentence = meta.get("sentence", {})
         self.styles = np.array(meta["styles"], np.float32)
         self.shift_lead = np.array(meta["shift_lead_ms"]) / 1000
         self.shift_lag = np.array(meta["shift_lag_ms"]) / 1000
@@ -53,14 +54,28 @@ class LearnedKeys:
         zi = self._ar(self.rho[0], len(ids))
         r = np.tanh(y[:, 4]) * 0.95
         zh = r * zi + np.sqrt(1 - r * r) * self._ar(self.rho[1], len(ids))
+        # this text's own "state": typed a bit faster/slower and steadier/shakier than average
+        zi, zh = self._sentence(zi, "iki"), self._sentence(zh, "hold")
         return (y[:, 0] + np.exp(np.clip(y[:, 1], -4, 1)) * zi, y[:, 2] + np.exp(np.clip(y[:, 3], -4, 1)) * zh)
+
+    def _sentence(self, z: np.ndarray, which: str) -> np.ndarray:
+        s = self.sentence.get(which)
+        if not s:
+            return z
+        ls = self.rng.normal(0, s["sd_logscale"]) - s["sd_logscale"] ** 2  # mean-preserving variance
+        return self.rng.normal(0, s["sd_mu"]) + s["k"] * math.exp(ls) * z
 
     def timings(self, keys: list[tuple[str, bool]], style: tuple[float, ...]) -> list[tuple[float, float]]:
         """(delay before press, hold) seconds for a sequence of (DOM code, needs shift)."""
-        ids = np.array([[self.code_id.get(p[0], 0) if i else 0, self.code_id.get(c, 0)]
-                        for i, (p, (c, _)) in enumerate(zip([("<s>", False)] + keys[:-1], keys))], np.int64)
-        flags = np.array([[float(p[1]), float(s), float(p[0] == "Space")]
-                          for p, (_, s) in zip([("<s>", False)] + keys[:-1], keys)], np.float32)
+        cid = [self.code_id.get(c, 0) for c, _ in keys]
+        ids = np.array([[cid[i - 1] if i else 0, cid[i], cid[i + 1] if i + 1 < len(cid) else 0]
+                        for i in range(len(keys))], np.int64)
+        flags, pos = [], 0
+        for i, (c, s) in enumerate(keys):
+            p = keys[i - 1] if i else ("<s>", False)
+            flags.append([float(p[1]), float(s), float(p[0] == "Space"), min(pos, 8) / 8])
+            pos = 0 if c == "Space" else pos + 1
+        flags = np.array(flags, np.float32)
         iki, hold = self.sample(ids, flags, style)
         return [(float(np.exp(a)), float(np.exp(b))) for a, b in zip(iki, hold)]
 

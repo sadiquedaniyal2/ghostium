@@ -27,7 +27,10 @@ MODEL_DIR = Path.home() / ".ghostium" / "models"
 AALTO_ZIP = Path.home() / ".ghostium" / "datasets" / "aalto-keystrokes.zip"
 CODES = ["<s>"] + sorted({code for code, _ in US_LAYOUT.values()})
 CODE_ID = {c: i for i, c in enumerate(CODES)}
-NFEAT = 7  # prev_shift, cur_shift, word_start + typist style: log mean IKI (s), log median hold (s), std log IKI, std log hold
+# prev_shift, cur_shift, word_start, position in word + typist style:
+# log mean IKI (s), log median hold (s), std log IKI, std log hold
+NFEAT = 8
+NIDS = 3  # previous, current and next key (people slow down *before* awkward keys)
 
 
 def _torch():
@@ -67,25 +70,32 @@ def parse_participant(text: str) -> dict | None:
         prev = None          # (code, shift, press)
         broken = True        # just after a correction / unknown key: skip the next pair
         shift = None         # (press, release) of the latest Shift
+        word_pos = 0         # characters since the last space
+        waiting_next = None  # index of the last recorded pair, whose "next key" is not known yet
         for press, release, letter in rows:
             if letter == "SHIFT":
                 shift = (press, release)
                 continue
             if len(letter) != 1 or letter not in US_LAYOUT:
-                prev, broken = None, True
+                prev, broken, waiting_next = None, True, None
                 continue
             code, need = US_LAYOUT[letter]
+            if waiting_next is not None:
+                ids[waiting_next][2] = CODE_ID[code]
+                waiting_next = None
             if need and shift and 0 < press - shift[0] < 1000:
                 leads.append(press - shift[0])
                 lags.append(shift[1] - release)
             if prev is not None and not broken:
                 d, h = press - prev[2], release - press
                 if 15 <= d <= 2500 and 15 <= h <= 800:
-                    ids.append((CODE_ID[prev[0]], CODE_ID[code]))
-                    flags.append((float(prev[1]), float(need), float(prev[0] == "Space")))
+                    ids.append([CODE_ID[prev[0]], CODE_ID[code], 0])
+                    flags.append((float(prev[1]), float(need), float(prev[0] == "Space"), min(word_pos, 8) / 8))
                     iki.append(math.log(d / 1000))
                     hold.append(math.log(h / 1000))
                     sec.append(s_i)
+                    waiting_next = len(ids) - 1
+            word_pos = 0 if code == "Space" else word_pos + 1
             prev, broken = (code, need, press), False
     if len(iki) < 100:
         return None
@@ -129,7 +139,7 @@ def build_keynet(hidden: int = 160, emb: int = 16):
         def __init__(self):
             super().__init__()
             self.emb = nn.Embedding(len(CODES), emb)
-            self.mlp = nn.Sequential(nn.Linear(2 * emb + NFEAT, hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(),
+            self.mlp = nn.Sequential(nn.Linear(NIDS * emb + NFEAT, hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(),
                                      nn.Linear(hidden, 5))
 
         def forward(self, ids, feats):  # -> mu_iki, log_sigma_iki, mu_hold, log_sigma_hold, atanh(corr)
@@ -147,6 +157,28 @@ def _nll(out, iki, hold):
     z1, z2 = (iki - out[:, 0]) / li.exp(), (hold - out[:, 2]) / lh.exp()
     q = 1 - r * r
     return (li + lh + 0.5 * torch.log(q) + (z1 * z1 - 2 * r * z1 * z2 + z2 * z2) / (2 * q)).mean()
+
+
+def _sentence_effects(z: np.ndarray, sec: np.ndarray) -> dict:
+    """How much a whole sentence shifts (mu) and spreads (scale) beyond per-key noise.
+
+    Residuals z = shift_g + k * scale_g * e within sentence g; returns sd of the shift,
+    k (within-sentence spread) and sd of log scale, each corrected for sampling noise.
+    """
+    order = np.argsort(sec, kind="stable")
+    z, sec = z[order], sec[order]
+    cuts = np.nonzero(np.diff(sec))[0] + 1
+    means, sds, ns = [], [], []
+    for g in np.split(z, cuts):
+        if len(g) >= 15:
+            means.append(g.mean())
+            sds.append(g.std(ddof=1))
+            ns.append(len(g))
+    means, sds, ns = np.array(means), np.array(sds), np.array(ns)
+    sd_mu = math.sqrt(max(means.var() - np.mean(sds ** 2 / ns), 0.0))
+    k = float(np.sqrt(np.mean(sds ** 2)))
+    sd_ls = math.sqrt(max(np.log(sds).var() - np.mean(1 / (2 * (ns - 1))), 0.0))
+    return {"sd_mu": round(sd_mu, 4), "k": round(k, 4), "sd_logscale": round(sd_ls, 4)}
 
 
 def train_keys(people: list[dict], *, epochs: int = 4, out: Path = MODEL_DIR, seed: int = 0, log=print) -> Path:
@@ -183,6 +215,8 @@ def train_keys(people: list[dict], *, epochs: int = 4, out: Path = MODEL_DIR, se
     m = len(o)
     zi = (iki[:m].cpu().numpy() - o[:, 0]) / np.exp(np.clip(o[:, 1], -4, 1))
     zh = (hold[:m].cpu().numpy() - o[:, 2]) / np.exp(np.clip(o[:, 3], -4, 1))
+    sec_all = np.concatenate([p["sec"] + 1000 * k for k, p in enumerate(people)])[:m]
+    sentence = {"iki": _sentence_effects(zi, sec_all), "hold": _sentence_effects(zh, sec_all)}
     r = np.tanh(o[:, 4]) * 0.95
     zh = (zh - r * zi) / np.sqrt(1 - r * r)  # the part of hold not explained by this key's IKI
     sec = np.concatenate([p["sec"] + 1000 * k for k, p in enumerate(people)])[:m]
@@ -191,7 +225,7 @@ def train_keys(people: list[dict], *, epochs: int = 4, out: Path = MODEL_DIR, se
 
     out.mkdir(parents=True, exist_ok=True)
     path = out / "keys.onnx"
-    torch.onnx.export(model, (torch.zeros(1, 2, dtype=torch.long), torch.zeros(1, NFEAT)), str(path),
+    torch.onnx.export(model, (torch.zeros(1, NIDS, dtype=torch.long), torch.zeros(1, NFEAT)), str(path),
                       input_names=["ids", "feats"], output_names=["y"],
                       dynamic_axes={"ids": {0: "n"}, "feats": {0: "n"}, "y": {0: "n"}}, opset_version=17, dynamo=False)
     rng = np.random.default_rng(seed)
@@ -199,7 +233,7 @@ def train_keys(people: list[dict], *, epochs: int = 4, out: Path = MODEL_DIR, se
     leads = np.concatenate([np.array(p["leads"], np.float32) for p in people if p["leads"]])
     lags = np.concatenate([np.array(p["lags"], np.float32) for p in people if p["lags"]])
     meta = {
-        "codes": CODES, "rho": rho,
+        "codes": CODES, "rho": rho, "sentence": sentence,
         "styles": styles[rng.permutation(len(styles))[:4000]].round(4).tolist(),  # (log mean IKI, log median hold)
         "shift_lead_ms": np.quantile(leads, np.linspace(0.01, 0.99, 99)).round(1).tolist(),
         "shift_lag_ms": np.quantile(lags, np.linspace(0.01, 0.99, 99)).round(1).tolist(),

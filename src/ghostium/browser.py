@@ -24,6 +24,37 @@ from .human import Human, Persona
 from .proxy import Proxy, ProxyForwarder, ProxyPool
 
 DEFAULT_HOME = Path.home() / ".ghostium"
+# (channel, executable) -> the UA string that browser reports when headed
+_UA_CACHE: dict[tuple, str] = {}
+
+# Headless Chrome pretends to be an 800x600 monitor. Real desktop screens in CSS pixels,
+# with the scaling Windows/macOS apply (a 1920x1080 laptop at 125% is 1536x864 @1.25).
+HEADLESS_SCREENS = [
+    ((1920, 1080, 1.0), 40), ((1536, 864, 1.25), 14), ((1366, 768, 1.0), 10), ((2560, 1440, 1.0), 9),
+    ((1280, 720, 1.5), 7), ((1440, 900, 1.0), 6), ((1600, 900, 1.0), 6), ((1920, 1080, 2.0), 4), ((1280, 800, 1.0), 4),
+]
+
+
+def headless_screen_args(seed: str | None) -> list[str]:
+    """A believable monitor + window for headless mode (stable per profile)."""
+    rng = random.Random(seed)
+    (w, h, dpr), = rng.choices([s for s, _ in HEADLESS_SCREENS], weights=[n for _, n in HEADLESS_SCREENS])
+    if sys.platform == "darwin":
+        top, bottom = 25, 0          # menu bar
+    elif sys.platform == "win32":
+        top, bottom = 0, 48          # taskbar
+    else:
+        top, bottom = 32, 0          # GNOME top bar
+    aw, ah = w, h - top - bottom
+    if rng.random() < 0.45:          # window filling the work area
+        ww, wh, x, y = aw, ah, 0, top
+    else:                            # a normal floating window
+        ww, wh = int(aw * rng.uniform(0.7, 0.95)), int(ah * rng.uniform(0.75, 0.97))
+        x, y = rng.randint(0, aw - ww), top + rng.randint(0, ah - wh)
+    # --screen-info takes physical pixels; window size/position are CSS pixels
+    px = lambda v: round(v * dpr)  # noqa: E731
+    info = f"{{0,0 {px(w)}x{px(h)} devicePixelRatio={dpr} workAreaTop={px(top)} workAreaBottom={px(bottom)}}}"
+    return [f"--screen-info={info}", f"--window-size={ww},{wh}", f"--window-position={x},{y}"]
 
 
 @dataclass
@@ -329,8 +360,29 @@ class Ghostium:
             launch["env"] = {**os.environ, "DISPLAY": self._display_name}
 
         self._pw = await async_playwright().start()
+        if self.headless and not any(a.startswith("--user-agent=") for a in launch["args"]):
+            # headless Chrome says "HeadlessChrome/<v>" in navigator.userAgent, workers and the
+            # User-Agent header (client-hint brands are already identical to headed Chrome).
+            # A launch flag fixes every place at once without touching the brands.
+            ua = await self._headed_ua(launch)
+            if ua:
+                launch["args"] = [*launch["args"], f"--user-agent={ua}"]
+        if self.headless and not any(a.startswith(("--screen-info", "--window-size")) for a in launch["args"]):
+            launch["args"] = [*launch["args"], *headless_screen_args(self.profile)]
         self.context = await self._pw.chromium.launch_persistent_context(**launch)
         return self
+
+    async def _headed_ua(self, launch: dict) -> str | None:
+        key = (launch.get("channel"), launch.get("executable_path"))
+        if key not in _UA_CACHE:
+            opts = {k: launch[k] for k in ("channel", "executable_path") if k in launch}
+            browser = await self._pw.chromium.launch(headless=True, **opts)
+            try:
+                page = await browser.new_page()
+                _UA_CACHE[key] = (await page.evaluate("() => navigator.userAgent")).replace("HeadlessChrome/", "Chrome/")
+            finally:
+                await browser.close()
+        return _UA_CACHE[key]
 
     async def close(self) -> None:
         if self.context is not None:

@@ -35,6 +35,22 @@ async def session(server):
         yield page
 
 
+async def test_headless_looks_headed(server):
+    """F-005: no HeadlessChrome UA anywhere, and a real-looking screen instead of 800x600."""
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=False, profile=None) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/widgets.html")
+        v = await page.evaluate("""async () => {
+          const w = new Worker(URL.createObjectURL(new Blob(['postMessage(navigator.userAgent)'])));
+          const wua = await new Promise(r => w.onmessage = e => r(e.data));
+          return {ua: navigator.userAgent, app: navigator.appVersion, wua, sw: screen.width, sh: screen.height,
+                  ah: screen.availHeight, oh: outerHeight, ow: outerWidth, aw: screen.availWidth};
+        }""", isolated_context=False)
+    assert "Headless" not in v["ua"] + v["app"] + v["wua"]
+    assert (v["sw"], v["sh"]) != (800, 600)
+    assert v["ah"] < v["sh"] and v["oh"] <= v["ah"] and v["ow"] <= v["aw"]
+
+
 async def test_native_select_short_and_long_jumps(server):
     async with session(server) as page:
         assert await page.human.select("#country", "Albania") == "Albania"

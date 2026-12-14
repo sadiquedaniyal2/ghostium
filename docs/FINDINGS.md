@@ -63,3 +63,19 @@ Windows `SendInput`: `isTrusted`, `screenX - clientX` / `screenY - clientY`
 headless. What CDP input can still give away is the *pattern* (teleporting
 cursor, perfect timing, no pre-click pause), which the behavior model handles;
 OS input stays the default on headed Windows as defence in depth.
+
+## F-005: headless Chrome announces itself twice (UA string, 800x600 screen)
+
+New headless mode on Chrome 158 reports `HeadlessChrome/158.0.0.0` in
+`navigator.userAgent`, `navigator.appVersion`, worker UAs and the `User-Agent`
+header, while the client-hint brands (`sec-ch-ua`, `userAgentData`) are the same
+as headed Chrome, so the two disagree. It also reports an 800x600 screen with no
+taskbar, a size no current desktop has.
+
+Fix: in headless mode Ghostium reads the browser's real UA once, then relaunches
+with `--user-agent=` set to the headed form. A launch flag covers pages, workers
+and headers, and leaves the brands untouched. It also passes `--screen-info` with
+a common real resolution and the matching scaling (e.g. 1536x864 at 1.25), a
+taskbar or menu-bar work area, and a window that fits inside it. The flag takes
+physical pixels; window size and position are in CSS pixels. The screen is
+stable per profile. Headed mode is still preferred.

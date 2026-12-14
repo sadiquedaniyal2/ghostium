@@ -18,6 +18,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import AsyncIterator, Callable
 
+from ..envvars import getenv
+
 HERE = Path(__file__).parent
 
 # Public detector pages. Verdicts are best-effort text checks; screenshots are
@@ -73,8 +75,8 @@ REPORTS: dict[str, dict] = {}
 
 # Self-hosted reCAPTCHA v3 scoring: create a v3 key at google.com/recaptcha/admin
 # with domains "localhost" and "127.0.0.1", then set these env vars.
-RECAPTCHA_SITE_KEY = os.environ.get("GHOSTIUM_RECAPTCHA_SITE_KEY")
-RECAPTCHA_SECRET = os.environ.get("GHOSTIUM_RECAPTCHA_SECRET")
+RECAPTCHA_SITE_KEY = getenv("GHOSTIUM_RECAPTCHA_SITE_KEY")
+RECAPTCHA_SECRET = getenv("GHOSTIUM_RECAPTCHA_SECRET")
 
 _RECAPTCHA_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>score</title>
 <script src="https://www.google.com/recaptcha/api.js?render=%(key)s"></script></head>
