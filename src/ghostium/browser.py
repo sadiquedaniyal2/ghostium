@@ -109,6 +109,7 @@ class Profile:
     persona: Persona
     proxy: str | None = None
     geo: dict | None = None
+    proxy_session: str | None = None
 
     @classmethod
     def load_or_create(cls, name: str, home: Path = DEFAULT_HOME) -> Profile:
@@ -116,14 +117,15 @@ class Profile:
         meta = d / "ghostium.json"
         if meta.exists():
             data = json.loads(meta.read_text(encoding="utf-8"))
-            return cls(name, d, Persona.from_dict(data.get("persona", {})), data.get("proxy"), data.get("geo"))
+            return cls(name, d, Persona.from_dict(data.get("persona", {})), data.get("proxy"), data.get("geo"),
+                       data.get("proxy_session"))
         d.mkdir(parents=True, exist_ok=True)
         p = cls(name, d, Persona.random(random.Random()))
         p.save()
         return p
 
     def save(self) -> None:
-        data = {"persona": self.persona.to_dict(), "proxy": self.proxy, "geo": self.geo}
+        data = {"persona": self.persona.to_dict(), "proxy": self.proxy, "geo": self.geo, "proxy_session": self.proxy_session}
         (self.dir / "ghostium.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     @property
@@ -254,6 +256,13 @@ class Ghostium:
         rotate_on_block: report the proxy as banned and rotate when a block is detected.
         grant_geolocation: pre-allow location access (off: the permission stays "prompt",
             as on a real fresh browser; the spoofed position is used once allowed).
+        proxy_country: two-letter country for residential gateways (written into the
+            session username; the exit is checked and re-rolled if it lands elsewhere).
+        proxy_rotation: "sticky" (a profile keeps its proxy session, so the same IP, across
+            runs) or "per_run" (a new session and IP at every start).
+        proxy_session_minutes: ask the provider to hold each IP this long (where supported).
+        ip_cooldown_minutes: 0 = exit IPs may be reused. Otherwise a gateway session whose
+            exit IP was used by another session within this many minutes is re-rolled.
     """
 
     proxy: str | Proxy | ProxyPool | list | None = None
@@ -272,6 +281,10 @@ class Ghostium:
     timezone: str | None = None
     locale: str | None = None
     grant_geolocation: bool = False
+    proxy_country: str | None = None
+    proxy_rotation: str = "sticky"
+    proxy_session_minutes: int | None = None
+    ip_cooldown_minutes: float = 0.0
     extra_args: list[str] = field(default_factory=list)
     home: Path = DEFAULT_HOME
 
@@ -326,15 +339,66 @@ class Ghostium:
             return self.display
         return None
 
-    def _pick_upstream(self) -> Proxy | None:
+    def _pick_upstream(self, *, fresh: bool = False) -> Proxy | None:
+        """The upstream for this session. ``fresh``: a new session (new IP) even if sticky."""
         if self.proxy is None:
             return None
+        sticky = self.proxy_rotation == "sticky" and not fresh
+        if self.proxy_rotation not in ("sticky", "per_run"):
+            raise ValueError("proxy_rotation must be 'sticky' or 'per_run'")
         if isinstance(self.proxy, ProxyPool):
-            key = self.profile or "default"
-            if self._profile and self._profile.proxy:
+            if sticky and self._profile and self._profile.proxy:
                 return Proxy.parse(self._profile.proxy)
-            return self.proxy.acquire(key)
-        return Proxy.parse(self.proxy).with_session(self.profile)
+            up = self.proxy.acquire((self.profile or "default") if sticky else None, country=self.proxy_country)
+            if self._profile and self.proxy_rotation == "sticky":
+                self._profile.proxy = up.url()  # sticky binding survives restarts
+                self._profile.save()
+            return up
+        base = Proxy.parse(self.proxy)
+        sid = None
+        if self._profile and self.proxy_rotation == "sticky" and base.rotatable:
+            if fresh or not self._profile.proxy_session:
+                from .proxy.providers import new_session_id
+
+                prov = base.provider
+                self._profile.proxy_session = new_session_id(digits_only=bool(prov and prov.digits_only))
+                self._profile.save()
+            sid = self._profile.proxy_session
+        return base.with_session(sid, country=self.proxy_country, minutes=self.proxy_session_minutes)
+
+    def _exit_problem(self, geo: GeoInfo) -> str | None:
+        if self.proxy_country and geo.country.upper() != self.proxy_country.upper():
+            return f"exit is in {geo.country}, wanted {self.proxy_country.upper()}"
+        if self.ip_cooldown_minutes > 0:
+            from .proxy.history import IPHistory
+
+            mins = IPHistory(self.home / "ip_history.json").recently_used(
+                geo.ip, self.ip_cooldown_minutes, by_other_than=self.profile)
+            if mins is not None:
+                return f"exit IP was used {mins:.0f} min ago (cooldown {self.ip_cooldown_minutes:g} min)"
+        return None
+
+    async def _check_exit(self, *, attempts: int = 6) -> GeoInfo:
+        """Look up the exit IP; re-roll gateway sessions that miss the country or the cooldown."""
+        import logging
+
+        log = logging.getLogger("ghostium.proxy")
+        for i in range(attempts):
+            geo = await lookup_exit(self._forwarder.url)
+            why = self._exit_problem(geo)
+            if why is None:
+                break
+            if not self._upstream.rotatable or i == attempts - 1:
+                log.warning("proxy exit kept despite: %s", why)
+                break
+            log.info("new proxy session: %s", why)
+            self._upstream = self._pick_upstream(fresh=True)
+            self._forwarder.set_upstream(self._upstream)
+        if self.ip_cooldown_minutes > 0:
+            from .proxy.history import IPHistory
+
+            IPHistory(self.home / "ip_history.json").record(geo.ip, self.profile)
+        return geo
 
     async def start(self) -> Ghostium:
         from patchright.async_api import async_playwright
@@ -352,16 +416,16 @@ class Ghostium:
             self.persona = self.persona or Persona.random()
 
         self._upstream = self._pick_upstream()
-        if self._profile and self._upstream and isinstance(self.proxy, ProxyPool):
-            self._profile.proxy = self._upstream.url()  # sticky binding survives restarts
-            self._profile.save()
 
         if self._upstream is not None:
             on_err = self.proxy.report_failure if isinstance(self.proxy, ProxyPool) else None
             self._forwarder = await ProxyForwarder(self._upstream, on_upstream_error=on_err).start()
 
+        exit_geo = None
+        if self._forwarder is not None and (self.coherence or self.proxy_country or self.ip_cooldown_minutes > 0):
+            exit_geo = await self._check_exit()
         if self.coherence:
-            self.geo = await lookup_exit(self._forwarder.url if self._forwarder else None)
+            self.geo = exit_geo or await lookup_exit(None)
             if self._profile:
                 self._profile.geo = self.geo.to_dict()
                 self._profile.save()
@@ -493,18 +557,20 @@ class Ghostium:
         return self._upstream
 
     async def rotate_proxy(self, *, recheck_geo: bool = True) -> Proxy | None:
-        """Switch to a fresh exit without restarting the browser."""
-        if not isinstance(self.proxy, ProxyPool) or self._forwarder is None:
-            raise RuntimeError("rotate_proxy needs a ProxyPool")
-        if self._upstream:
+        """Switch to a fresh exit without restarting the browser.
+
+        Works with a ``ProxyPool`` or a single rotating gateway (a new session id).
+        """
+        if self._forwarder is None or self._upstream is None:
+            raise RuntimeError("rotate_proxy needs a proxy")
+        if isinstance(self.proxy, ProxyPool):
             self.proxy.report_ban(self._upstream)
-        self._upstream = self.proxy.acquire(None)
+        elif not self._upstream.rotatable:
+            raise RuntimeError("rotate_proxy needs a ProxyPool or a rotating residential gateway")
+        self._upstream = self._pick_upstream(fresh=True)
         self._forwarder.set_upstream(self._upstream)
-        if self._profile:
-            self._profile.proxy = self._upstream.url()
-            self._profile.save()
-        if recheck_geo and self.coherence:
-            new_geo = await lookup_exit(self._forwarder.url)
+        if recheck_geo and (self.coherence or self.proxy_country or self.ip_cooldown_minutes > 0):
+            new_geo = await self._check_exit()
             if self.geo and new_geo.timezone != self.geo.timezone:
                 # timezone is fixed at launch; a mismatched exit is a coherence leak
                 import warnings

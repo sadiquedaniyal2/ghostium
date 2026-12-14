@@ -167,6 +167,33 @@ async with Ghostium(proxy=pool, profile="acct-7") as gb:   # sticky per profile
     await gb.rotate_proxy()   # new exit without restarting the browser
 ```
 
+### Residential gateways: one line, a new IP per session
+
+Paste the gateway your provider gives you. Ghostium recognises Bright Data, Oxylabs,
+Decodo (Smartproxy), IPRoyal, SOAX and NetNut by host, and writes the session id,
+country and session length into the username in that provider's format:
+
+```python
+Ghostium(
+    proxy="brd.superproxy.io:33335:brd-customer-c_123-zone-res:PASS",
+    profile="shop-1",
+    proxy_country="de",          # exit is checked; a session that lands elsewhere is re-rolled
+    proxy_rotation="sticky",     # "sticky": this profile keeps its IP across runs; "per_run": new IP each start
+    proxy_session_minutes=30,    # ask the provider to hold the IP (where supported)
+    ip_cooldown_minutes=0,       # >0: don't reuse an exit IP another session used this recently
+)
+await gb.rotate_proxy()          # new session, new IP, same browser
+```
+
+For any other provider, put `{session}` (and `{country}`) where they go:
+`http://user-{session}-cc-{country}:pass@gw.example.com:7000`. A ban only drops that
+session, never the gateway. To see what a gateway gives you:
+
+```bash
+ghostium proxy check "gw-host:port:user:pass" --sessions 10 --country de
+# {"provider": "brightdata", "sessions": 10, "unique_ips": 10, "countries": {"DE": 10}, "wrong_country": 0, ...}
+```
+
 Use residential or mobile proxies. What no browser setting can hide is the exit
 itself, so `ghostium proxy check` looks at it the way anti-bot vendors do:
 

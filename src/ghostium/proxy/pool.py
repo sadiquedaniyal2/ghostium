@@ -43,6 +43,12 @@ class ProxyPool:
     - ``acquire()`` without a key rotates according to ``strategy``.
     - ``report_ban`` puts a proxy on cooldown; ``report_failure`` counts errors and
       marks a proxy unhealthy after ``max_failures`` consecutive failures.
+
+    Residential gateways (a known provider, or ``{session}`` in the username) give a
+    new exit IP per session id, so one gateway line is a whole pool: each acquire gets
+    a fresh session, and a ban only drops that session, never the gateway.
+    ``country`` targets every session at one country; ``session_minutes`` asks the
+    provider to keep each IP that long where it supports it.
     """
 
     proxies: list[ProxyState] = field(default_factory=list)
@@ -50,6 +56,8 @@ class ProxyPool:
     sticky_ttl: float = 30 * 60
     ban_cooldown: float = 15 * 60
     max_failures: int = 3
+    country: str | None = None
+    session_minutes: int | None = None
     _rr: int = 0
     _sticky: dict[str, _Sticky] = field(default_factory=dict)
 
@@ -87,7 +95,7 @@ class ProxyPool:
                 return st
         return avail[0]
 
-    def acquire(self, key: str | None = None) -> Proxy:
+    def acquire(self, key: str | None = None, *, country: str | None = None) -> Proxy:
         now = time.monotonic()
         if key is not None:
             sticky = self._sticky.get(key)
@@ -95,7 +103,7 @@ class ProxyPool:
                 return sticky.proxy
         st = self._pick(now)
         st.uses += 1
-        proxy = st.proxy.with_session()
+        proxy = st.proxy.with_session(country=country or self.country, minutes=self.session_minutes)
         if key is not None:
             self._sticky[key] = _Sticky(proxy, st, now + self.sticky_ttl)
         return proxy
@@ -111,7 +119,8 @@ class ProxyPool:
         st = self._state_for(proxy)
         if st:
             st.bans += 1
-            st.burned_until = time.monotonic() + self.ban_cooldown
+            if not st.proxy.rotatable:  # a gateway just hands out another IP next time
+                st.burned_until = time.monotonic() + self.ban_cooldown
         # drop sticky bindings using this exact session so the key re-rolls
         for k in [k for k, s in self._sticky.items() if s.proxy == proxy]:
             del self._sticky[k]
@@ -137,7 +146,7 @@ class ProxyPool:
         from curl_cffi.requests import AsyncSession
 
         async def probe(st: ProxyState) -> None:
-            proxy = st.proxy.with_session()
+            proxy = st.proxy.with_session(country=self.country)
             t0 = time.monotonic()
             try:
                 async with AsyncSession(impersonate="chrome", timeout=timeout) as s:

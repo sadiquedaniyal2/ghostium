@@ -1,4 +1,4 @@
-﻿"""Command line: ``ghostium launch | bench | proxy check | geo``."""
+"""Command line: ``ghostium launch | bench | proxy check | geo``."""
 
 from __future__ import annotations
 
@@ -41,18 +41,50 @@ async def _bench(a: argparse.Namespace) -> None:
     print(f"results written to {out.resolve()}")
 
 
+async def _sample_gateway(proxy, n: int, country: str | None) -> None:
+    """Open ``n`` sessions on a residential gateway: how many distinct IPs, where, what kind."""
+    from collections import Counter
+
+    from .geo import lookup_exit
+    from .proxy import ProxyForwarder
+    from .proxy.quality import assess
+
+    async def one(i: int) -> dict:
+        try:
+            async with ProxyForwarder(proxy.with_session(country=country)) as fwd:
+                g = await lookup_exit(fwd.url)
+                q = await assess(g.ip, fwd.url) if i < 3 else None  # the classifiers are rate limited
+            return {"ip": g.ip, "country": g.country, "isp": (q and q.isp) or g.org, "warnings": q.warnings if q else []}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)[:120]}
+
+    rows = await asyncio.gather(*(one(i) for i in range(n)))
+    ok = [r for r in rows if "ip" in r]
+    print(json.dumps({
+        "gateway": str(proxy), "provider": proxy.provider.name if proxy.provider else "template",
+        "sessions": n, "working": len(ok), "unique_ips": len({r["ip"] for r in ok}),
+        "countries": dict(Counter(r["country"] for r in ok)),
+        "wrong_country": sum(1 for r in ok if country and r["country"].upper() != country.upper()),
+        "warnings": sorted({w for r in ok for w in r["warnings"]}),
+        "errors": [r["error"] for r in rows if "error" in r][:3],
+    }))
+
+
 async def _proxy_check(a: argparse.Namespace) -> None:
     from .geo import lookup_exit
     from .proxy import ProxyForwarder, ProxyPool
     from .proxy.quality import assess
 
-    pool = ProxyPool.from_file(a.target) if Path(a.target).is_file() else ProxyPool.from_list([a.target])
+    pool = ProxyPool.from_file(a.target, country=a.country) if Path(a.target).is_file() else ProxyPool.from_list([a.target], country=a.country)
     await pool.health_check()
     for st in pool.proxies:
+        if st.healthy and st.proxy.rotatable and a.sessions > 1:
+            await _sample_gateway(st.proxy, a.sessions, a.country)
+            continue
         line = {"proxy": str(st.proxy), "healthy": st.healthy, "latency_s": round(st.last_latency, 2) if st.last_latency else None}
         if st.healthy:
             try:
-                async with ProxyForwarder(st.proxy.with_session()) as fwd:
+                async with ProxyForwarder(st.proxy.with_session(country=a.country)) as fwd:
                     g = await lookup_exit(fwd.url)
                     q = await assess(g.ip, fwd.url)
                 line |= {"exit_ip": g.ip, "country": g.country, "timezone": g.timezone, "org": g.org}
@@ -143,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     psub = s.add_subparsers(dest="pcmd", required=True)
     c = psub.add_parser("check", help="health + exit geo for a proxy URL or a proxies file")
     c.add_argument("target")
+    c.add_argument("--sessions", type=int, default=1, help="for residential gateways: open N sessions, report unique IPs")
+    c.add_argument("--country", help="two-letter country to target on residential gateways")
     c.set_defaults(fn=_proxy_check)
 
     s = sub.add_parser("record", help="record your own mouse/typing behavior (training data)")

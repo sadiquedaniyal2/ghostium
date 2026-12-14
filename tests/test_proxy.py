@@ -190,3 +190,99 @@ async def test_forwarder_wrong_auth_is_502():
     async with h:
         async with ProxyForwarder(f"http://a:WRONG@127.0.0.1:{port}") as fwd:
             assert b"502" in await _fetch_via(fwd.port, "127.0.0.1", 9)
+
+
+# --------------------------------------------------------- residential gateways
+import pytest as _pytest
+
+from ghostium.proxy.providers import detect
+
+
+@_pytest.mark.parametrize("gateway,field,expected", [
+    ("brd.superproxy.io:33335:brd-customer-c1-zone-res:pw", "username", "brd-customer-c1-zone-res-country-de-session-s1"),
+    ("pr.oxylabs.io:7777:bob:pw", "username", "customer-bob-cc-DE-sessid-s1-sesstime-20"),
+    ("gate.decodo.com:7000:sp:pw", "username", "user-sp-country-de-session-s1-sessionduration-20"),
+    ("geo.iproyal.com:12321:u:pw", "password", "pw_country-de_session-s1_lifetime-20m"),
+    ("proxy.soax.com:5000:package-9:pw", "username", "package-9-country-de-sessionid-s1-sessionlength-1200"),
+    ("gw.netnut.io:5959:nn:pw", "username", "nn-res-de-sid-s1"),
+    ("http://u-{session}-c-{country}:pw@gw.example.com:1", "username", "u-s1-c-de"),
+])
+def test_gateway_session_formats(gateway, field, expected):
+    p = Proxy.parse(gateway)
+    assert p.rotatable
+    s = p.with_session("s1", country="DE", minutes=20)
+    assert getattr(s, field) == expected
+    # re-rolling replaces the parameters instead of appending a second set
+    again = s.with_session("s2", country="US") if not p.needs_session else s
+    assert getattr(again, field).count("s1") == (0 if not p.needs_session else 1)
+
+
+def test_static_proxy_untouched_and_random_sessions_differ():
+    static = Proxy.parse("1.2.3.4:8080:u:p")
+    assert not static.rotatable and static.with_session() == static
+    gw = Proxy.parse("brd.superproxy.io:33335:brd-customer-c1-zone-res:pw")
+    assert detect(gw.host).name == "brightdata"
+    assert len({gw.with_session().username for _ in range(20)}) == 20
+
+
+def test_gateway_ban_drops_session_not_gateway():
+    pool = ProxyPool.from_list(["brd.superproxy.io:33335:brd-customer-c1-zone-res:pw"], country="us")
+    a = pool.acquire("k")
+    assert "-country-us-session-" in a.username
+    pool.report_ban(a)
+    b = pool.acquire("k")  # still available, new session
+    assert b != a and pool.proxies[0].available(0) is not False
+
+
+# ------------------------------------------------- rotation policy and exit checks
+async def _fake_session(tmp_path, monkeypatch, geos, **kw):
+    import ghostium.browser as B
+    from ghostium import Ghostium
+    from ghostium.geo import GeoInfo
+
+    seq = iter(geos)
+    async def fake_lookup(url=None, **_):
+        ip, cc = next(seq)
+        return GeoInfo(ip, cc, "UTC")
+    monkeypatch.setattr(B, "lookup_exit", fake_lookup)
+
+    gb = Ghostium(proxy="brd.superproxy.io:33335:brd-customer-c1-zone-res:pw", home=tmp_path, **kw)
+    if gb.profile:
+        gb._profile = B.Profile.load_or_create(gb.profile, tmp_path)
+    gb._upstream = gb._pick_upstream()
+    sessions = [gb._upstream.username]
+
+    class Fwd:
+        url = "http://127.0.0.1:1"
+        def set_upstream(self, p):
+            sessions.append(p.username)
+    gb._forwarder = Fwd()
+    return gb, sessions
+
+
+async def test_country_mismatch_rerolls_session(tmp_path, monkeypatch):
+    gb, sessions = await _fake_session(tmp_path, monkeypatch, [("1.1.1.1", "FR"), ("2.2.2.2", "DE")], proxy_country="de")
+    geo = await gb._check_exit()
+    assert geo.country == "DE" and len(sessions) == 2 and sessions[0] != sessions[1]
+
+
+async def test_ip_cooldown_minutes(tmp_path, monkeypatch):
+    # off by default: the same IP is fine
+    gb, sessions = await _fake_session(tmp_path, monkeypatch, [("5.5.5.5", "US")] * 2)
+    await gb._check_exit(); await gb._check_exit()
+    assert len(sessions) == 1
+    # with a cooldown, an IP used by another session is re-rolled
+    gb, sessions = await _fake_session(tmp_path, monkeypatch, [("5.5.5.5", "US"), ("5.5.5.5", "US"), ("6.6.6.6", "US")],
+                                       ip_cooldown_minutes=30)
+    await gb._check_exit()
+    gb.profile = "other"
+    assert (await gb._check_exit()).ip == "6.6.6.6" and len(sessions) == 2
+
+
+async def test_sticky_profile_keeps_session_per_run_does_not(tmp_path, monkeypatch):
+    gb1, s1 = await _fake_session(tmp_path, monkeypatch, [], profile="p1")
+    gb2, s2 = await _fake_session(tmp_path, monkeypatch, [], profile="p1")
+    assert s1 == s2  # same profile, same session, same IP across runs
+    gb3, s3 = await _fake_session(tmp_path, monkeypatch, [], profile="p1", proxy_rotation="per_run")
+    gb4, s4 = await _fake_session(tmp_path, monkeypatch, [], profile="p1", proxy_rotation="per_run")
+    assert s3 != s4 != s1

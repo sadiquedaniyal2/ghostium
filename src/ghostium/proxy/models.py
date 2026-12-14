@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 from dataclasses import dataclass, replace
 from urllib.parse import quote, unquote, urlsplit
 
@@ -56,14 +55,36 @@ class Proxy:
 
     @property
     def needs_session(self) -> bool:
-        return bool(self.username and "{session}" in self.username)
+        return bool(self.username and "{session}" in self.username) or bool(self.password and "{session}" in self.password)
 
-    def with_session(self, session_id: str | None = None) -> Proxy:
-        """Fill the ``{session}`` placeholder (random id if none given)."""
-        if not self.needs_session:
-            return self
-        sid = session_id or secrets.token_hex(6)
-        return replace(self, username=self.username.replace("{session}", sid))  # type: ignore[union-attr]
+    @property
+    def provider(self):
+        """The residential provider this gateway belongs to (None for static proxies)."""
+        from .providers import detect
+
+        return detect(self.host)
+
+    @property
+    def rotatable(self) -> bool:
+        """A gateway that hands out a new exit IP per session id."""
+        return self.needs_session or self.provider is not None
+
+    def with_session(self, session_id: str | None = None, *, country: str | None = None,
+                     minutes: int | None = None) -> Proxy:
+        """This gateway with a session id (random if none given): same id, same exit IP.
+
+        Fills ``{session}``/``{country}`` placeholders, or writes the parameters in the
+        format of a known provider. Static proxies are returned unchanged.
+        """
+        from .providers import new_session_id
+
+        if self.needs_session:
+            sid = session_id or new_session_id()
+            fill = lambda v: v.replace("{session}", sid).replace("{country}", (country or "").lower()) if v else v  # noqa: E731
+            return replace(self, username=fill(self.username), password=fill(self.password))
+        if (prov := self.provider) is not None:
+            return prov.session(self, session_id, country, minutes)
+        return self
 
     @property
     def is_socks(self) -> bool:
