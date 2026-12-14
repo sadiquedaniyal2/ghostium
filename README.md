@@ -93,6 +93,18 @@ ghostium train           # trains a ~0.3M-param generator (GPU if available), ex
 ghostium eval-behavior   # detector AUC: you vs rule-based vs learned (0.5 = indistinguishable)
 ```
 
+To learn from many people before learning from you, pretrain on the
+[Boğaziçi Mouse Dynamics dataset](https://data.mendeley.com/datasets/w6cxr8yc7p/1)
+(Kılıç, Bilge, Bayram, Yüksel, *Data in Brief* 2021, CC BY 4.0). It has 19 people
+and about 200k point-and-click movements. Run:
+
+```bash
+ghostium train --pretrain path/to/boun-mouse-dynamics-dataset
+```
+
+Two people are held out, and the model is also tested against them, so it is checked
+for moving like *a* human and not only like you.
+
 Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
 on the CPU in under a millisecond per movement. Pointer events are emitted at the
 persona's mouse report rate (125 Hz to 8 kHz), because pages can see every report

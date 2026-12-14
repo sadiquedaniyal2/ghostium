@@ -12,3 +12,7 @@ src/ghostium/native/*.dll
 src/ghostium/native/*.lib
 src/ghostium/native/*.pdb
 src/ghostium/native/*.so
+
+# local datasets (licensed separately, large)
+boun-mouse-dynamics-dataset/
+

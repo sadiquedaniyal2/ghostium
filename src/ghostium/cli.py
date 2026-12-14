@@ -80,7 +80,7 @@ async def _record(a: argparse.Namespace) -> None:
 async def _train(a: argparse.Namespace) -> None:
     from .behavior.train import train
 
-    res = await asyncio.to_thread(train, epochs=a.epochs)
+    res = await asyncio.to_thread(train, epochs=a.epochs, pretrain_root=Path(a.pretrain) if a.pretrain else None)
     print(json.dumps(res, indent=2))
 
 
@@ -147,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("train", help="train the learned mouse model on recorded data (GPU if available)")
     s.add_argument("--epochs", type=int, default=400)
+    s.add_argument("--pretrain", help="folder of the Boğaziçi mouse dynamics dataset: learn from 19 people first")
     s.set_defaults(fn=_train)
 
     s = sub.add_parser("train-keys", help="train the learned typing model on the Aalto 136M keystrokes data")

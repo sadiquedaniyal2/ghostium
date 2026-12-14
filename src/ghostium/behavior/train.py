@@ -64,37 +64,79 @@ class _Norm:
         return (a - self.mean) / self.std
 
 
-def train_generator(movements: list[Movement], *, epochs: int = 400, out: Path = MODEL_DIR, seed: int = 0, log=print) -> Path:
+def _vae_step(model, opt, x, c, beta) -> float:
+    rec, mu, logvar = model(x, c)
+    rl = ((rec - x) ** 2).mean()
+    kl = (-0.5 * (1 + logvar - mu.pow(2) - logvar.exp())).mean()
+    loss = rl + beta * kl
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    return loss.item()
+
+
+def train_generator(movements: list[Movement], *, epochs: int = 400, out: Path = MODEL_DIR, seed: int = 0, log=print,
+                    pretrain: list[Movement] | None = None, pre_epochs: int = 30) -> Path:
+    """Train the movement generator on ``movements``.
+
+    With ``pretrain`` (many people, e.g. the Boğaziçi dataset) it first learns how
+    humans move in general, then fine-tunes on ``movements`` (you) while replaying
+    pretraining samples so 150 recordings are not simply memorized.
+    """
     torch = _torch()
     torch.manual_seed(seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     X, C, Y = to_arrays(movements)
     XY = np.concatenate([X, Y[:, None]], 1)
-    nx, nc = _Norm(XY), _Norm(C)
+    if pretrain:
+        Xp, Cp, Yp = to_arrays(pretrain)
+        XYp = np.concatenate([Xp, Yp[:, None]], 1)
+        nx, nc = _Norm(np.concatenate([XYp, XY])), _Norm(np.concatenate([Cp, C]))
+    else:
+        nx, nc = _Norm(XY), _Norm(C)
     xt = torch.tensor(nx.fwd(XY), dtype=torch.float32, device=dev)
     ct = torch.tensor(nc.fwd(C), dtype=torch.float32, device=dev)
 
-    model = build_cvae().to(dev)
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    model = build_cvae(hidden=384 if pretrain else 256).to(dev)
     n = len(xt)
-    bs = min(256, n)
-    log(f"training generator on {n} movements ({dev}), {sum(p.numel() for p in model.parameters())/1e6:.2f}M params")
-    for ep in range(epochs):
-        perm = torch.randperm(n, device=dev)
-        beta = min(1.0, ep / (epochs * 0.3)) * 0.5  # KL warm-up
-        tot = 0.0
-        for i in range(0, n, bs):
-            idx = perm[i:i + bs]
-            rec, mu, logvar = model(xt[idx], ct[idx])
-            rl = ((rec - xt[idx]) ** 2).mean()
-            kl = (-0.5 * (1 + logvar - mu.pow(2) - logvar.exp())).mean()
-            loss = rl + beta * kl
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            tot += loss.item() * len(idx)
-        if ep % 50 == 0 or ep == epochs - 1:
-            log(f"  epoch {ep:4d}  loss {tot / n:.4f}")
+    log(f"generator: {sum(p.numel() for p in model.parameters())/1e6:.2f}M params ({dev})")
+    if pretrain:
+        xp = torch.tensor(nx.fwd(XYp), dtype=torch.float32, device=dev)
+        cp = torch.tensor(nc.fwd(Cp), dtype=torch.float32, device=dev)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+        npre, bs = len(xp), 512
+        log(f"pretraining on {npre} movements from other people")
+        for ep in range(pre_epochs):
+            perm = torch.randperm(npre, device=dev)
+            beta = min(1.0, ep / (pre_epochs * 0.3)) * 0.5
+            tot = sum(_vae_step(model, opt, xp[perm[i:i + bs]], cp[perm[i:i + bs]], beta) * len(perm[i:i + bs])
+                      for i in range(0, npre, bs))
+            if ep % 5 == 0 or ep == pre_epochs - 1:
+                log(f"  pre-epoch {ep:3d}  loss {tot / npre:.4f}")
+        # fine-tune on you, half of every batch replayed from everyone else
+        opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
+        bs = min(128, n)
+        log(f"fine-tuning on your {n} movements")
+        for ep in range(epochs):
+            perm = torch.randperm(n, device=dev)
+            tot = 0.0
+            for i in range(0, n, bs):
+                idx = perm[i:i + bs]
+                rep = torch.randint(0, npre, (len(idx),), device=dev)
+                tot += _vae_step(model, opt, torch.cat([xt[idx], xp[rep]]), torch.cat([ct[idx], cp[rep]]), 0.5) * len(idx)
+            if ep % 50 == 0 or ep == epochs - 1:
+                log(f"  epoch {ep:4d}  loss {tot / n:.4f}")
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+        bs = min(256, n)
+        log(f"training generator on {n} movements")
+        for ep in range(epochs):
+            perm = torch.randperm(n, device=dev)
+            beta = min(1.0, ep / (epochs * 0.3)) * 0.5  # KL warm-up
+            tot = sum(_vae_step(model, opt, xt[perm[i:i + bs]], ct[perm[i:i + bs]], beta) * len(perm[i:i + bs])
+                      for i in range(0, n, bs))
+            if ep % 50 == 0 or ep == epochs - 1:
+                log(f"  epoch {ep:4d}  loss {tot / n:.4f}")
 
     # export only the decoder, with normalization baked in: (z, c_raw) -> (path, log_duration)
     nn = torch.nn
@@ -119,7 +161,8 @@ def train_generator(movements: list[Movement], *, epochs: int = 400, out: Path =
     path = out / "mouse.onnx"
     torch.onnx.export(dec, (torch.zeros(1, Z), torch.zeros(1, 2)), str(path), input_names=["z", "c"], output_names=["y"],
                       dynamic_axes={"z": {0: "n"}, "c": {0: "n"}, "y": {0: "n"}}, opset_version=17, dynamo=False)
-    (out / "mouse.json").write_text(json.dumps({"T": T, "Z": Z, "movements": n, "epochs": epochs}), encoding="utf-8")
+    (out / "mouse.json").write_text(json.dumps({"T": T, "Z": Z, "movements": n, "epochs": epochs,
+                                                "pretrain_movements": len(pretrain or [])}), encoding="utf-8")
     log(f"exported {path}")
     return path
 
@@ -297,12 +340,41 @@ def evaluate(data_dir: Path = DATA_DIR, model: Path | None = None, log=print) ->
     return res
 
 
-def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print) -> dict:
+def _resample(p: np.ndarray, hz: float = 100.0) -> np.ndarray:
+    """Same clock for everyone: even samples, whole pixels. Removes logger artifacts."""
+    t = np.arange(0.0, p[-1, 2] + 1e-9, 1000.0 / hz)
+    if len(t) < 3:
+        t = np.linspace(0.0, p[-1, 2], 3)
+    x = np.round(np.interp(t, p[:, 2], p[:, 0]))
+    y = np.round(np.interp(t, p[:, 2], p[:, 1]))
+    return np.stack([x, y, t], 1)
+
+
+def evaluate_against(human_moves: list[Movement], model: Path, seed: int = 5) -> dict:
+    """Detector AUC of the *motion* vs any set of real movements (e.g. people the model
+    never saw). Human and generated paths are resampled identically first, so the
+    recording tool's timing quirks cannot give either side away."""
+    human = [_resample(m.points) for m in human_moves]
+    rule = [_resample(p) for p in _rule_paths(human_moves, 1000, seed)]
+    learned = [_resample(p) for p in _learned_paths(human_moves, 1000, seed + 1, model, pos_jitter=0.0)]
+    return {"movements": len(human), "clock_hz": 100,
+            "rule_based": discriminate(human, rule), "learned": discriminate(human, learned)}
+
+
+def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print, pretrain_root: Path | None = None,
+          per_user_mb: float = 120.0, holdout_users: tuple[str, ...] = ("user18", "user19")) -> dict:
     sessions = load_events(data_dir)
     movements = [m for ev in sessions for m in extract_movements(ev)]
     if len(movements) < 50:
         raise RuntimeError(f"need at least 50 recorded movements, found {len(movements)} (run: ghostium record)")
-    path = train_generator(movements, epochs=epochs, log=log)
+    pre, held = None, []
+    if pretrain_root is not None:
+        from .boun import load_boun
+
+        by_user = load_boun(pretrain_root, per_user_mb=per_user_mb, log=log)
+        pre = [m for u, mv in by_user.items() if u not in holdout_users for m in mv]
+        held = [m for u in holdout_users for m in by_user.get(u, [])]
+    path = train_generator(movements, epochs=epochs, log=log, pretrain=pre)
     meta = path.with_suffix(".json")
     info = json.loads(meta.read_text())
     info["profile"] = fit_timing(sessions)
@@ -312,5 +384,10 @@ def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print) -> dict:
     log(f"learned timing profile: {info['profile']}")
     log("evaluating with a held-out detector (AUC 0.5 = indistinguishable from you)...")
     res = evaluate(data_dir, path, log=log)
+    if held:
+        rng = np.random.default_rng(0)
+        sample = [held[i] for i in rng.permutation(len(held))[:600]]
+        log(f"evaluating against {len(sample)} movements from people never seen in training...")
+        res["unseen_people"] = evaluate_against(sample, path)
     (MODEL_DIR / "eval.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     return res
