@@ -184,3 +184,22 @@ def test_accept_languages_lists():
 
     assert accept_languages("en-US") == "en-US,en"
     assert accept_languages("fr-FR") == "fr-FR,fr,en-US,en"
+
+
+async def test_pool_runs_items_across_separate_sessions(server):
+    from ghostium import GhostiumPool
+
+    async def task(page, n):
+        await page.goto(server + "/widgets.html")
+        if n == 3:
+            raise ValueError("boom")
+        return n * 2, await page.evaluate("() => (localStorage.x = localStorage.x || Math.random())", isolated_context=False)
+
+    async with GhostiumPool(size=2, headless=True, coherence=False, handle_challenges=False) as pool:
+        res = await pool.run(task, range(6))
+    assert [r.value[0] for r in res if r.ok] == [0, 2, 4, 8, 10]
+    assert isinstance(res[3].error, ValueError)
+    assert {r.worker for r in res} == {0, 1}
+    # separate profiles: each worker has its own storage
+    by_worker = {r.worker: r.value[1] for r in res if r.ok}
+    assert by_worker[0] != by_worker[1]

@@ -70,11 +70,12 @@ asyncio.run(main())
 |---|---|---|
 | `proxy` | None | URL, `"host:port:user:pass"`, a list, a proxies file, or a `ProxyPool`. `{session}` in the username gets a sticky session id |
 | `profile` | throwaway | Persistent identity: cookies, storage, persona, bound proxy, geo |
-| `engine` | `"chrome"` | `"chrome"`, `"chromium"`, `"msedge"`, or a path to any Chromium build |
+| `engine` | `"chrome"` | `"chrome"`, `"chromium"`, `"msedge"`, `"brave"`, or a path to any Chromium build |
 | `input` | `"auto"` | `"os"` (real OS input, Windows) or `"cdp"`. Auto uses OS when headful on Windows |
 | `navigate` | `"auto"` | `"address_bar"` (types the URL like a person, OS mode) or `"cdp"` |
 | `headless` | False | Headful is far less detectable |
-| `coherence` | True | Align timezone, locale and geolocation with the exit IP |
+| `coherence` | True | Align timezone, content language and geolocation with the exit IP (pages and workers alike; browser menus keep your language) |
+| `grant_geolocation` | False | Pre-allow location access. Off, the permission reads "prompt" as on a real fresh browser |
 | `handle_challenges` | True | After `goto()`, wait out checks and hand off visible puzzles |
 | `on_challenge` | log | `callback(kind, url)` when a person is needed (notify yourself) |
 | `persona` | random | `Persona(speed=…, wpm=…, hz=…, scroll_device=…)` |
@@ -166,11 +167,40 @@ async with Ghostium(proxy=pool, profile="acct-7") as gb:   # sticky per profile
     await gb.rotate_proxy()   # new exit without restarting the browser
 ```
 
+Use residential or mobile proxies. What no browser setting can hide is the exit
+itself, so `ghostium proxy check` looks at it the way anti-bot vendors do:
+
+```json
+{"exit_ip": "…", "country": "IN", "isp": "Bharti Airtel", "hosting": false, "mobile": false,
+ "tcp_os": "Windows", "warnings": [], "verdict": "ok"}
+```
+
+It warns about datacenter/hosting IPs, IPs on proxy lists, and exits whose TCP/IP
+stack looks like a different OS than the browser's (a Linux exit behind Windows
+Chrome). Inside the browser, WebRTC can't reach around the proxy (F-006), and DNS
+resolves at the proxy.
+
+## Parallel sessions
+
+```python
+from ghostium import GhostiumPool, ProxyPool
+
+async def task(page, url):
+    await page.goto(url)
+    return await page.title()
+
+async with GhostiumPool(size=3, proxy=ProxyPool.from_file("proxies.txt"), profile_prefix="w") as pool:
+    titles = await pool.map(task, urls)              # or pool.run(...) for per-item errors
+```
+
+Each worker is a separate browser with its own profile, persona and sticky proxy.
+Parallel sessions use CDP input, since there is only one real cursor.
+
 ## CLI
 
 ```bash
 ghostium launch https://example.com --proxy socks5://u:p@h:1080 --profile demo
-ghostium proxy check proxies.txt        # health, latency, exit IP, country, timezone
+ghostium proxy check proxies.txt        # health, latency, exit IP, geo, datacenter + TCP/IP OS verdict
 ghostium geo --proxy http://u:p@h:8080
 ghostium bench --contenders baseline,ghostium,patchright,playwright --public
 ghostium bench --targets my-sites.txt   # challenge rate on sites you are allowed to test
@@ -190,6 +220,10 @@ against it.
 
 The local probes are the floor. The tiers that matter are network, trust score,
 challenge rate on real targets, and behavior. See [docs/DESIGN.md §4](docs/DESIGN.md).
+
+## Examples
+
+See [examples/](examples/): quick start, proxy pools, dropdowns, challenge handoff.
 
 ## Responsible use
 
