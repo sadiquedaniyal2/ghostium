@@ -194,6 +194,28 @@ ghostium proxy check "gw-host:port:user:pass" --sessions 10 --country de
 # {"provider": "brightdata", "sessions": 10, "unique_ips": 10, "countries": {"DE": 10}, "wrong_country": 0, ...}
 ```
 
+### Proxy checker
+
+`ghostium proxy check` takes URLs, `host:port[:user:pass]` lines or files, 50 at a time:
+
+```
+     proxy                       ms anonymity   type        cc  exit ip          note
+OK   http://u:***@1.2.3.4:8000  412 elite       residential DE  1.2.3.4
+AUTH http://u:***@5.6.7.8:8000                                                   wrong username/password (407)
+DEAD http://9.9.9.9:3128                                                         connection refused / unreachable
+OK   http://10.0.0.1:8080       233 anonymous   datacenter  US  10.0.0.1         adds via; IP on proxy lists
+OK   socks5h://11.0.0.1:1080    301 elite       mobile      GB  11.0.0.1
+
+5 checked: 3 alive, 1 auth_failed, 1 dead
+```
+
+Status says why a proxy fails (dead, timeout, auth_failed, blocked, protocol_error).
+Bare `host:port` lines that turn out to be SOCKS5 are detected and saved as `socks5h://`.
+Anonymity is `elite` (adds nothing), `anonymous` (adds Via/X-Forwarded-For) or
+`transparent` (passes your real IP on). `--site` fetches your own URLs through each
+proxy (403/429 means that site blocks it), `--save-alive` writes the working ones with
+filters, and `--out` saves .json or .csv.
+
 Use residential or mobile proxies. What no browser setting can hide is the exit
 itself, so `ghostium proxy check` looks at it the way anti-bot vendors do:
 
@@ -227,7 +249,9 @@ Parallel sessions use CDP input, since there is only one real cursor.
 
 ```bash
 ghostium launch https://example.com --proxy socks5://u:p@h:1080 --profile demo
-ghostium proxy check proxies.txt        # health, latency, exit IP, geo, datacenter + TCP/IP OS verdict
+ghostium proxy check proxies.txt        # dead/alive (and why), ms, anonymity, residential/datacenter, country
+ghostium proxy check proxies.txt --site https://target.example --save-alive good.txt --only-type residential --max-ms 1500
+ghostium proxy check proxies.txt --out results.csv --deep   # + TCP/IP OS a site would see
 ghostium geo --proxy http://u:p@h:8080
 ghostium bench --contenders baseline,ghostium,patchright,playwright --public
 ghostium bench --targets my-sites.txt   # challenge rate on sites you are allowed to test

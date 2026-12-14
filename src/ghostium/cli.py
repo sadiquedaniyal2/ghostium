@@ -71,28 +71,112 @@ async def _sample_gateway(proxy, n: int, country: str | None) -> None:
 
 
 async def _proxy_check(a: argparse.Namespace) -> None:
-    from .geo import lookup_exit
-    from .proxy import ProxyForwarder, ProxyPool
-    from .proxy.quality import assess
+    from .proxy import Proxy
+    from .proxy.checker import check_many
 
-    pool = ProxyPool.from_file(a.target, country=a.country) if Path(a.target).is_file() else ProxyPool.from_list([a.target], country=a.country)
-    await pool.health_check()
-    for st in pool.proxies:
-        if st.healthy and st.proxy.rotatable and a.sessions > 1:
-            await _sample_gateway(st.proxy, a.sessions, a.country)
-            continue
-        line = {"proxy": str(st.proxy), "healthy": st.healthy, "latency_s": round(st.last_latency, 2) if st.last_latency else None}
-        if st.healthy:
+    lines: list[str] = []
+    for t in a.target:
+        if Path(t).is_file():
+            lines += [ln.strip() for ln in Path(t).read_text(encoding="utf-8").splitlines()
+                      if ln.strip() and not ln.lstrip().startswith("#")]
+        else:
+            lines.append(t)
+
+    # residential gateways: sample N sessions instead of one check
+    if a.sessions > 1:
+        rest = []
+        for ln in lines:
             try:
-                async with ProxyForwarder(st.proxy.with_session(country=a.country)) as fwd:
-                    g = await lookup_exit(fwd.url)
-                    q = await assess(g.ip, fwd.url)
-                line |= {"exit_ip": g.ip, "country": g.country, "timezone": g.timezone, "org": g.org}
-                line |= {k: v for k, v in q.to_dict().items() if k != "ip"}
-                line["verdict"] = "ok" if not q.warnings else "warn"
-            except Exception as e:  # noqa: BLE001
-                line["geo_error"] = str(e)[:200]
-        print(json.dumps(line))
+                p = Proxy.parse(ln)
+            except ValueError:
+                rest.append(ln)
+                continue
+            if p.rotatable:
+                await _sample_gateway(p, a.sessions, a.country)
+            else:
+                rest.append(ln)
+        lines = rest
+        if not lines:
+            return
+    if a.country:
+        lines = [Proxy.parse(ln).with_session(country=a.country).url() if "{session}" in ln or Proxy.parse(ln).provider else ln
+                 for ln in lines]
+
+    done = 0
+
+    def progress(r):
+        nonlocal done
+        done += 1
+        if not a.json and sys.stderr.isatty():
+            print(f"\r  checked {done}/{len(lines)}", end="", file=sys.stderr, flush=True)
+
+    results = await check_many(lines, concurrency=a.concurrency, timeout=a.timeout, tries=a.tries, sites=a.site or (),
+                               judge=not a.no_judge, details=not a.no_details, deep=a.deep, on_result=progress)
+    if not a.json and sys.stderr.isatty():
+        print("\r" + " " * 40 + "\r", end="", file=sys.stderr)
+
+    if a.json:
+        for r in results:
+            print(json.dumps(r.to_dict()))
+    else:
+        _print_table(results, a.site or ())
+
+    if a.out:
+        out = Path(a.out)
+        if out.suffix.lower() == ".csv":
+            import csv
+
+            cols = ["proxy", "status", "error", "latency_ms", "exit_ip", "anonymity", "ip_type", "country", "city",
+                    "timezone", "isp", "listed_proxy", "tcp_os"]
+            with out.open("w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=cols + [f"site:{s}" for s in a.site or ()], extrasaction="ignore")
+                w.writeheader()
+                for r in results:
+                    w.writerow(r.to_dict() | {f"site:{k}": v for k, v in r.sites.items()})
+        else:
+            out.write_text(json.dumps([r.to_dict() for r in results], indent=1), encoding="utf-8")
+        print(f"results written to {out}")
+    if a.save_alive:
+        keep = [r.detected or ln for ln, r in zip(lines, results) if r.alive and _passes(r, a)]
+        Path(a.save_alive).write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+        print(f"{len(keep)} working proxies saved to {a.save_alive}")
+
+
+def _passes(r, a) -> bool:
+    """Filters for --save-alive."""
+    if a.max_ms and (r.latency_ms or 0) > a.max_ms:
+        return False
+    if a.only_type and r.ip_type and r.ip_type not in a.only_type.split(","):
+        return False
+    if a.elite and r.anonymity not in ("elite", "unknown"):
+        return False
+    return not (a.site and any(not isinstance(v, int) or v >= 400 for v in r.sites.values()))
+
+
+def _print_table(results, sites) -> None:
+    from collections import Counter
+
+    mark = {"alive": "OK  ", "dead": "DEAD", "timeout": "SLOW", "auth_failed": "AUTH", "blocked": "BLCK"}
+    print(f"{'':4} {'proxy':42} {'ms':>6} {'anonymity':11} {'type':11} {'cc':3} {'exit ip':16} note")
+    for r in results:
+        note = r.error or ""
+        if r.leaked_headers:
+            note = "adds " + ",".join(r.leaked_headers)
+        if r.listed_proxy and r.ip_type != "mobile":
+            note = (note + "; " if note else "") + "IP on proxy lists"
+        for site, st in r.sites.items():
+            if st != 200:
+                note = (note + "; " if note else "") + f"{site.split('/')[2] if '//' in site else site}={st}"
+        print(f"{mark.get(r.status, 'ERR '):4} {r.proxy[:42]:42} {r.latency_ms or '':>6} {r.anonymity or '':11} "
+              f"{r.ip_type or '':11} {r.country or '':3} {r.exit_ip or '':16} {note}")
+    c = Counter(r.status for r in results)
+    alive = [r for r in results if r.alive]
+    print(f"\n{len(results)} checked: " + ", ".join(f"{v} {k}" for k, v in c.most_common()))
+    if alive:
+        ms = sorted(r.latency_ms for r in alive if r.latency_ms)
+        types = Counter(r.ip_type for r in alive if r.ip_type)
+        print(f"alive: median {ms[len(ms) // 2] if ms else '?'} ms, " + ", ".join(f"{v} {k}" for k, v in types.items())
+              + f", {len({r.exit_ip for r in alive})} unique exit IPs")
 
 
 async def _geo(a: argparse.Namespace) -> None:
@@ -173,8 +257,21 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("proxy", help="proxy tools")
     psub = s.add_subparsers(dest="pcmd", required=True)
-    c = psub.add_parser("check", help="health + exit geo for a proxy URL or a proxies file")
-    c.add_argument("target")
+    c = psub.add_parser("check", help="check proxies: dead/alive, speed, anonymity, IP type, country")
+    c.add_argument("target", nargs="+", help="proxy URLs, host:port[:user:pass] lines, or files of them")
+    c.add_argument("--concurrency", type=int, default=50)
+    c.add_argument("--timeout", type=float, default=10.0, help="seconds per request")
+    c.add_argument("--tries", type=int, default=2, help="requests per proxy for the latency median")
+    c.add_argument("--site", action="append", help="also fetch this URL through each proxy (repeatable)")
+    c.add_argument("--no-judge", action="store_true", help="skip the anonymity check")
+    c.add_argument("--no-details", action="store_true", help="skip country / ISP / IP type lookup")
+    c.add_argument("--deep", action="store_true", help="also the TCP/IP OS a site would see (first 20 alive)")
+    c.add_argument("--json", action="store_true", help="one JSON object per proxy instead of a table")
+    c.add_argument("--out", help="write all results to .json or .csv")
+    c.add_argument("--save-alive", help="write working proxies (original lines) to this file")
+    c.add_argument("--max-ms", type=int, help="with --save-alive: drop slower proxies")
+    c.add_argument("--only-type", help="with --save-alive: e.g. residential,mobile")
+    c.add_argument("--elite", action="store_true", help="with --save-alive: drop proxies that add proxy headers")
     c.add_argument("--sessions", type=int, default=1, help="for residential gateways: open N sessions, report unique IPs")
     c.add_argument("--country", help="two-letter country to target on residential gateways")
     c.set_defaults(fn=_proxy_check)
