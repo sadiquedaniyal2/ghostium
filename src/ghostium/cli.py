@@ -90,6 +90,21 @@ async def _eval_behavior(a: argparse.Namespace) -> None:
     print(json.dumps(await asyncio.to_thread(evaluate), indent=2))
 
 
+async def _train_keys(a: argparse.Namespace) -> None:
+    from pathlib import Path
+
+    from .behavior.keys import AALTO_ZIP, train_and_eval
+
+    path = Path(a.data) if a.data else AALTO_ZIP
+    if not path.exists():
+        print(f"Aalto keystroke data not found at {path}.\n"
+              "Download Keystrokes.zip from https://userinterfaces.aalto.fi/136Mkeystrokes/ "
+              "(non-commercial use, cite Dhakal et al. CHI 2018) and pass --data PATH.")
+        return
+    res = await asyncio.to_thread(train_and_eval, path, a.typists, a.epochs)
+    print(json.dumps(res, indent=2))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ghostium", description="Stealth browser automation")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -124,6 +139,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("train", help="train the learned mouse model on recorded data (GPU if available)")
     s.add_argument("--epochs", type=int, default=400)
     s.set_defaults(fn=_train)
+
+    s = sub.add_parser("train-keys", help="train the learned typing model on the Aalto 136M keystrokes data")
+    s.add_argument("--data", help="path to Keystrokes.zip (default ~/.ghostium/datasets/aalto-keystrokes.zip)")
+    s.add_argument("--typists", type=int, default=20000, help="how many typists to sample")
+    s.add_argument("--epochs", type=int, default=6)
+    s.set_defaults(fn=_train_keys)
 
     s = sub.add_parser("eval-behavior", help="detector AUC: human vs rule-based vs learned movement")
     s.set_defaults(fn=_eval_behavior)

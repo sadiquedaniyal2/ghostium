@@ -48,17 +48,35 @@ _FAST_BIGRAMS = {"th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti
 @dataclass(frozen=True)
 class KeyAction:
     key: str            # a character, or a named key such as "Backspace"
-    delay: float        # seconds to wait before pressing
+    delay: float        # seconds from the previous key's press to this press (keys may overlap)
     dwell: float        # seconds the key is held
+    shift_lead: float = 0.06   # Shift goes down this long before a shifted key
+    shift_lag: float = 0.0     # ...and comes up this long after its release (may be negative)
 
 
-def plan_typing(text: str, persona: Persona | None = None, rng: random.Random | None = None) -> list[KeyAction]:
+def needs_shift(key: str) -> bool:
+    return key in US_LAYOUT and US_LAYOUT[key][1]
+
+
+def plan_typing(text: str, persona: Persona | None = None, rng: random.Random | None = None,
+                model=None, style: tuple[float, float] | None = None) -> list[KeyAction]:
+    """Keystroke plan. With a learned ``model`` (LearnedKeys), timings come from real typists."""
     persona = persona or Persona()
     rng = rng or random.Random()
+    learned = None
+    if model is not None and text:
+        keys = [US_LAYOUT.get(c, ("<s>", False)) for c in text]
+        learned = model.timings(keys, style or model.style_for(persona.wpm))
     per_char = 60.0 / (persona.wpm * 5.0)
     actions: list[KeyAction] = []
     prev = ""
     for i, ch in enumerate(text):
+        if learned is not None and ch in US_LAYOUT and i > 0:
+            flight, dwell = learned[i]
+            lead, lag = model.shift_timing() if needs_shift(ch) else (0.06, 0.0)
+            actions.extend(_with_typo(ch, flight, dwell, persona, rng, lead, lag))
+            prev = ch
+            continue
         flight = per_char * rng.lognormvariate(-0.05, 0.35)
         if prev and (prev + ch).lower() in _FAST_BIGRAMS:
             flight *= 0.75
@@ -70,18 +88,28 @@ def plan_typing(text: str, persona: Persona | None = None, rng: random.Random | 
             flight += rng.uniform(0.04, 0.12)  # reaching for shift
         if i == 0:
             flight = rng.uniform(0.08, 0.25)
-        dwell = rng.lognormvariate(-2.45, 0.25)  # ~85 ms median
-
-        low = ch.lower()
-        if persona.typo_rate and low in _NEIGHBORS and rng.random() < persona.typo_rate:
-            wrong = rng.choice(_NEIGHBORS[low])
-            wrong = wrong.upper() if ch.isupper() else wrong
-            actions.append(KeyAction(wrong, flight, dwell))
-            actions.append(KeyAction("Backspace", rng.uniform(0.18, 0.45), rng.lognormvariate(-2.6, 0.2)))
-            flight = rng.uniform(0.08, 0.2)
-        actions.append(KeyAction(ch, flight, dwell))
+        if learned is not None and i == 0:
+            dwell = learned[0][1]
+        else:
+            dwell = rng.lognormvariate(-2.45, 0.25)  # ~85 ms median
+        actions.extend(_with_typo(ch, flight, dwell, persona, rng, 0.06 + rng.uniform(0, 0.05), rng.uniform(-0.04, 0.03)))
         prev = ch
     return actions
+
+
+def _with_typo(ch: str, flight: float, dwell: float, persona: Persona, rng: random.Random,
+               lead: float, lag: float) -> list[KeyAction]:
+    """The key, occasionally preceded by a neighbouring-key slip that is noticed and erased."""
+    out = []
+    low = ch.lower()
+    if persona.typo_rate and low in _NEIGHBORS and rng.random() < persona.typo_rate:
+        wrong = rng.choice(_NEIGHBORS[low])
+        wrong = wrong.upper() if ch.isupper() else wrong
+        out.append(KeyAction(wrong, flight, dwell, lead, lag))
+        out.append(KeyAction("Backspace", rng.uniform(0.25, 0.55), rng.lognormvariate(-2.6, 0.2)))
+        flight = rng.uniform(0.12, 0.28)
+    out.append(KeyAction(ch, flight, dwell, lead, lag))
+    return out
 
 
 def plan_scroll(delta_y: float, persona: Persona | None = None, rng: random.Random | None = None) -> list[tuple[float, float]]:

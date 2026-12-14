@@ -96,7 +96,29 @@ ghostium eval-behavior   # detector AUC: you vs rule-based vs learned (0.5 = ind
 Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
 on the CPU in under a millisecond per movement. Pointer events are emitted at the
 persona's mouse report rate (125 Hz to 8 kHz), because pages can see every report
-through `getCoalescedEvents()`.
+through `getCoalescedEvents()`. Click hold time, the pause before a click and sensor
+timing are fitted from your recordings too.
+
+### Typing model
+
+```bash
+ghostium train-keys --data path/to/Keystrokes.zip
+```
+
+This trains on the [Aalto 136M Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/)
+dataset (168,000 typists). For every key it learns how long the key is held and the gap to
+the next press. Both depend on the key pair, on Shift, and on the typist's speed and
+consistency, and hold time and gap are correlated with each other. Each session then types
+like one real typist at the persona's WPM, with these behaviors:
+
+- Plain keys overlap, so the next key often goes down before the last one comes up.
+- Shift is pressed and released as its own key, with real lead and lag times.
+- No key is ever left stuck down.
+
+The Aalto data is licensed for non-commercial use with attribution (Dhakal, Feit,
+Kristensson, Oulasvirta, CHI 2018). Because of that the weights are trained on your
+machine and never shipped. Without a trained model, Ghostium falls back to rule-based
+timing.
 
 ## Linux: invisible headful sessions
 

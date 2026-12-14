@@ -31,7 +31,7 @@ class InputBackend(Protocol):
     async def play_path(self, points: list[Point]) -> None: ...
     async def button(self, button: str, down: bool) -> None: ...
     async def wheel(self, delta_y: float, delta_x: float = 0.0) -> None: ...
-    async def key(self, key: str, down: bool) -> None: ...
+    async def key(self, key: str, down: bool, auto_shift: bool = True) -> None: ...
 
 
 class CDPBackend:
@@ -68,7 +68,7 @@ class CDPBackend:
     async def wheel(self, delta_y: float, delta_x: float = 0.0) -> None:
         await self.page.mouse.wheel(delta_x, delta_y)
 
-    async def key(self, key: str, down: bool) -> None:
+    async def key(self, key: str, down: bool, auto_shift: bool = True) -> None:
         kb = self.page.keyboard
         if key in NAMED_KEYS:
             await (kb.down(key) if down else kb.up(key))
@@ -79,6 +79,7 @@ class CDPBackend:
                 await kb.insert_text(key)
             return
         code, shift = mapped
+        shift = shift and auto_shift  # caller holds Shift itself (with human lead/lag timing)
         if down:
             if shift:
                 await kb.down("Shift")
@@ -180,7 +181,7 @@ class OSBackend:
         if delta_x:
             self.win.wheel(round(delta_x / 100 * 120), horizontal=True)
 
-    async def key(self, key: str, down: bool) -> None:
+    async def key(self, key: str, down: bool, auto_shift: bool = True) -> None:
         if down:
             self._check_focus()  # never type into a window the user switched to
         if key in _VK_NAMED:
@@ -192,6 +193,8 @@ class OSBackend:
             self.win.unicode(key, down)
             return
         vk, mods = res & 0xFF, (res >> 8) & 0xFF
+        if not auto_shift:
+            mods &= ~1  # Shift is held by the caller
         if down:
             for bit, mvk in _MODIFIER_VKS:
                 if mods & bit:
@@ -257,12 +260,13 @@ class X11Backend:
                 self.x.button(b, True)
                 self.x.button(b, False)
 
-    async def key(self, key: str, down: bool) -> None:
+    async def key(self, key: str, down: bool, auto_shift: bool = True) -> None:
         if key in _X11_NAMED:
             self.x.keysym(_X11_NAMED[key], down)
             return
         if key in US_LAYOUT:
             code, shift = US_LAYOUT[key]
+            shift = shift and auto_shift
             # press the unshifted key of the same physical key, plus Shift if needed
             base = next(c for c, (cd, s) in US_LAYOUT.items() if cd == code and not s)
             sym = ord(base)

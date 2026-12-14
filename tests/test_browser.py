@@ -77,6 +77,10 @@ async def test_real_react_select_date_picker(server):
         assert await page.human.select("#day", "17", exact=True) == "17"
         assert await page.human.select("#year", "1994", exact=True) == "1994"  # 127 options: scrolls the menu
         assert await page.text_content("#out") == '{"month":"March","day":"17","year":"1994"}'
+        # keyboard strategy: arrows + the widget's own highlight, Enter only on the exact option
+        assert await page.human.select("#month", "November", exact=True, strategy="keyboard") == "November"
+        assert await page.human.select("#year", "1990", exact=True, strategy="keyboard") == "1990"
+        assert await page.text_content("#out") == '{"month":"November","day":"17","year":"1990"}'
 
 
 @pytest.mark.parametrize("widget", ["recaptcha", "hcaptcha"])

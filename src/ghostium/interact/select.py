@@ -200,9 +200,64 @@ async def _select_native(human: Human, locator, info: dict, option: str, exact: 
     raise SelectError(f"could not select {labels[idx]!r} with real input")
 
 
+# ------------------------------------------------------------------- keyboard
+# Text of the option the widget itself reports as highlighted (aria-activedescendant
+# on the trigger, a descendant, or the focused element), or null if it reports none.
+_ACTIVE = r"""el => {
+  const holders = [document.activeElement, el, ...el.querySelectorAll('[aria-activedescendant]')];
+  for (const h of holders) {
+    const id = h && h.getAttribute && h.getAttribute('aria-activedescendant');
+    if (id) { const n = document.getElementById(id); if (n) return (n.getAttribute('aria-label') || n.textContent || '').trim(); }
+  }
+  const sel = document.querySelector('[role=option][aria-selected=true]:focus, [role=option]:focus');
+  return sel ? sel.textContent.trim() : null;
+}"""
+
+
+async def _keyboard_pick(human: Human, locator, option: str, exact: bool, max_steps: int = 400) -> str | None:
+    """Arrow through the list reading the widget's own highlight; Enter only on the exact option."""
+    state = await locator.evaluate(_FIND, {"want": option, "exact": exact})
+    if state["optionCount"] == 0:
+        await human.click(locator)
+        await asyncio.sleep(0.3)
+    if await locator.evaluate(_ACTIVE) is None:
+        await human.press("ArrowDown")  # many widgets highlight the first option on the first arrow
+        await asyncio.sleep(0.1)
+    labels: list[str] = []
+    key = "ArrowDown"
+    for _ in range(max_steps):
+        cur = await locator.evaluate(_ACTIVE)
+        if cur is None:
+            return None  # widget does not expose a highlight: cannot do this safely
+        if _norm(cur) == _norm(option) or (not exact and labels and match_index([cur], option) == 0
+                                           and match_index(labels + [cur], option) == len(labels)):
+            await human.pause(0.1, 0.25)
+            await human.press("Enter")
+            await asyncio.sleep(0.25)
+            if await locator.evaluate(_VERIFY, cur):
+                return cur
+            return None
+        if labels and _norm(cur) == _norm(labels[-1]):
+            if key == "ArrowUp":
+                return None  # both ends reached
+            key = "ArrowUp"  # bottom reached (no wrap): go back up
+        elif labels and _norm(cur) == _norm(labels[0]) and len(labels) > 1:
+            return None  # wrapped around: option is not in the list
+        labels.append(cur)
+        await human.press(key)
+        await asyncio.sleep(human.rng.uniform(0.03, 0.07))  # key-repeat pace
+    return None
+
+
 # --------------------------------------------------------------------- custom
-async def _select_custom(human: Human, locator, option: str, exact: bool, timeout: float, max_scrolls: int) -> str:
+async def _select_custom(human: Human, locator, option: str, exact: bool, timeout: float, max_scrolls: int,
+                         strategy: str = "auto") -> str:
     loop = asyncio.get_running_loop()
+    if strategy == "keyboard":
+        await locator.evaluate(_MARK_PRE)
+        if picked := await _keyboard_pick(human, locator, option, exact):
+            return picked
+        raise SelectError(f"could not select {option!r} with the keyboard (no highlighted option exposed?)")
     await locator.evaluate(_MARK_PRE)
     await human.click(locator)
     deadline = loop.time() + timeout
@@ -226,7 +281,7 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
             await asyncio.sleep(0.25)
             if await locator.evaluate(_VERIFY, option) or await locator.evaluate(_VERIFY, found["text"]):
                 return found["text"]
-            raise SelectError(f"clicked {found['text']!r} but the widget did not reflect the selection")
+            break  # click did not take: fall back to the keyboard
 
         # Prefer looking + scrolling; typing filters are unreliable (fuzzy matches, wrong
         # first hit). Type only when the list is empty (async search) or fully scrolled.
@@ -260,6 +315,8 @@ async def _select_custom(human: Human, locator, option: str, exact: bool, timeou
             continue
         break
 
+    if strategy != "click" and (picked := await _keyboard_pick(human, locator, option, exact)):
+        return picked
     raise SelectError(f"option {option!r} not found in dropdown")
 
 
@@ -273,10 +330,18 @@ async def smart_select(
     timeout: float = 10.0,
     max_scrolls: int = 60,
     allow_js_fallback: bool = False,
+    strategy: str = "auto",
 ) -> str:
-    """Select ``option`` in the dropdown at ``locator``. Returns the chosen label."""
+    """Select ``option`` in the dropdown at ``locator``. Returns the chosen label.
+
+    ``strategy`` (custom dropdowns): "auto" scrolls and clicks the option, then falls
+    back to arrow keys; "click" never uses the keyboard; "keyboard" arrows through the
+    list reading the widget's own highlighted option and presses Enter on the exact one.
+    """
+    if strategy not in ("auto", "click", "keyboard"):
+        raise ValueError("strategy must be 'auto', 'click' or 'keyboard'")
     await locator.wait_for(state="visible", timeout=timeout * 1000)
     info = await locator.evaluate(_NATIVE_INFO)
     if info is not None:
         return await _select_native(human, locator, info, option, exact, allow_js_fallback)
-    return await _select_custom(human, locator, option, exact, timeout, max_scrolls)
+    return await _select_custom(human, locator, option, exact, timeout, max_scrolls, strategy)

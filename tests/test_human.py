@@ -101,3 +101,66 @@ def test_select_matching_helpers():
     assert match_index(labels, "Pak", exact=True) == -1
     assert typeahead_prefix(labels, 0) == "Pak"
     assert typeahead_prefix(labels, 5) == "United K"
+
+
+# --------------------------------------------------------------- key timeline
+class _FakeKeyboard:
+    """Types what a real keyboard would: the character depends on whether Shift is held."""
+
+    def __init__(self):
+        from ghostium.human.keyboard import US_LAYOUT
+
+        self.by_code = {}
+        for ch, (code, shift) in US_LAYOUT.items():
+            self.by_code[(code, shift)] = ch
+        self.layout = US_LAYOUT
+        self.down: set[str] = set()
+        self.shift = False
+        self.text = ""
+        self.max_held = 0
+
+    async def key(self, key, down, auto_shift=True):
+        if key == "Shift":
+            self.shift = down
+            return
+        if key == "Backspace":
+            if down:
+                self.text = self.text[:-1]
+            return
+        code, needs = self.layout[key]
+        if down:
+            if needs and auto_shift:
+                self.shift = True
+            assert key not in self.down, f"{key!r} pressed twice without release"
+            self.down.add(key)
+            self.max_held = max(self.max_held, len(self.down))
+            self.text += self.by_code[(code, self.shift or (needs and auto_shift))]
+        else:
+            self.down.discard(key)
+            if needs and auto_shift:  # what the real backends do: Shift travels with the key
+                self.shift = False
+
+
+def test_key_timeline_types_exactly_with_rollover():
+    import asyncio
+
+    from ghostium.human.actions import Human
+    from ghostium.human.keyboard import KeyAction
+
+    text = "Hello, World! NASA said: rollover is fine. A_b-C"
+    rng = random.Random(3)
+    plan = []
+    for ch in text:  # very fast, long holds: forces lots of overlap
+        if rng.random() < 0.1 and ch.isalpha():
+            plan.append(KeyAction("q", 0.004, 0.02))
+            plan.append(KeyAction("Backspace", 0.004, 0.01))
+        plan.append(KeyAction(ch, rng.uniform(0.001, 0.006), rng.uniform(0.005, 0.02), 0.003, rng.uniform(-0.01, 0.01)))
+
+    h = Human.__new__(Human)
+    h.backend = _FakeKeyboard()
+    h.rng = random.Random(0)
+    asyncio.run(h._play_keys(plan, {"i": 0}))
+    kb = h.backend
+    assert kb.text == text
+    assert not kb.down and not kb.shift, "keys left pressed"
+    assert kb.max_held >= 2, "expected real rollover between plain keys"

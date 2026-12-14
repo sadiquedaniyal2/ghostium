@@ -14,7 +14,7 @@ import random
 from typing import Any, Awaitable, Callable
 
 from .backends import InputBackend, UserActive, make_backend
-from .keyboard import plan_scroll, plan_typing
+from .keyboard import NAMED_KEYS, needs_shift, plan_scroll, plan_typing
 from .mouse import Point, landing_point, sensor_model, trajectory
 from .persona import Persona
 
@@ -48,6 +48,15 @@ class Human:
             if self.learned is None and mouse_model == "learned":
                 raise RuntimeError("no trained mouse model found (run: ghostium record, then ghostium train)")
         # click timing: measured from recordings when a model exists, else typical human values
+        self.keys_model = None
+        if mouse_model != "rules":
+            try:  # needs the optional numpy/onnxruntime extra and a trained model
+                from .learned_keys import load_default as load_keys
+
+                self.keys_model = load_keys()
+            except ImportError:
+                pass
+        self._key_style = None
         from .mouse import DEFAULT_TIMING
 
         self.timing = dict(self.learned.profile if self.learned is not None else DEFAULT_TIMING)
@@ -190,7 +199,9 @@ class Human:
         """Click into ``target`` (if given) and type ``text`` with human keystroke dynamics."""
         if target is not None:
             await self.click(target)
-        plan = plan_typing(text, self.persona, self.rng)
+        if self.keys_model is not None and self._key_style is None:
+            self._key_style = self.keys_model.style_for(self.persona.wpm)  # one typist per session
+        plan = plan_typing(text, self.persona, self.rng, model=self.keys_model, style=self._key_style)
         state = {"i": 0, "cleared": not clear}
 
         async def op():
@@ -203,13 +214,69 @@ class Human:
                 await asyncio.sleep(self.rng.uniform(0.08, 0.2))
                 await self._press("Backspace")
                 state["cleared"] = True
-            while state["i"] < len(plan):  # resumable: never retypes after a yield
-                act = plan[state["i"]]
-                await asyncio.sleep(act.delay)
-                await self._press(act.key, act.dwell)
-                state["i"] += 1
+            await self._play_keys(plan, state)
 
         await self._guarded(op)
+
+    async def _play_keys(self, plan: list, state: dict) -> None:
+        """Play a key plan on a timeline: keys may overlap (rollover) like real typing,
+        Shift is its own key with human lead/lag, and every key is released on exit."""
+        loop = asyncio.get_running_loop()
+        releases: list[tuple[float, str]] = []   # (time, key) pending key-ups, "Shift" included
+        shift_down = False
+        t_last = loop.time()
+
+        async def until(t: float) -> None:
+            if (d := t - loop.time()) > 0:
+                await asyncio.sleep(d)
+
+        async def release(pred) -> None:
+            nonlocal shift_down
+            for t, k in sorted(r for r in releases if pred(r)):
+                await until(t)
+                await self.backend.key(k, False, auto_shift=False)  # Shift is released on its own schedule
+                releases.remove((t, k))
+                if k == "Shift":
+                    shift_down = False
+
+        try:
+            while state["i"] < len(plan):  # resumable: never retypes after a yield
+                act = plan[state["i"]]
+                need = needs_shift(act.key)
+                t_press = t_last + act.delay
+                held = [k for _, k in releases if k != "Shift"]
+                # overlap only between plain characters, never across Shift changes or the same key
+                if held and (need or shift_down or act.key in NAMED_KEYS or act.key in held
+                             or any(k in NAMED_KEYS or needs_shift(k) for k in held)):
+                    await release(lambda r: r[1] != "Shift")
+                    t_press = max(t_press, loop.time() + self.rng.uniform(0.01, 0.04))
+                if need:
+                    releases[:] = [r for r in releases if r[1] != "Shift"]  # keep Shift down through "NASA"
+                    if not shift_down:
+                        await until(t_press - act.shift_lead)
+                        await self.backend.key("Shift", True)
+                        shift_down = True
+                elif shift_down:
+                    await release(lambda r: r[1] == "Shift" or r[0] <= t_press)
+                    if shift_down:  # Shift was held with no pending release: let go now
+                        await self.backend.key("Shift", False)
+                        shift_down = False
+                    t_press = max(t_press, loop.time() + 0.005)
+                await release(lambda r: r[0] <= t_press)
+                await until(t_press)
+                await self.backend.key(act.key, True, auto_shift=not need)
+                state["i"] += 1
+                t_last = t_press
+                releases.append((t_press + act.dwell, act.key))
+                if need:  # Shift comes up around the key's release (never before it went down)
+                    releases.append((max(t_press + act.dwell + act.shift_lag, t_press + 0.015), "Shift"))
+            await release(lambda r: True)
+        finally:
+            for _, k in sorted(releases):  # interrupted (user took over): leave no key stuck
+                await self.backend.key(k, False, auto_shift=False)
+            if shift_down and not any(k == "Shift" for _, k in releases):
+                await self.backend.key("Shift", False)
+            releases.clear()
 
     # ---------------------------------------------------------------- scroll
     async def scroll_by(self, delta_y: float) -> None:
