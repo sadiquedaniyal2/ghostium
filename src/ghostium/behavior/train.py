@@ -329,7 +329,9 @@ def evaluate(data_dir: Path = DATA_DIR, model: Path | None = None, log=print) ->
     hz = estimate_hz(movements)
     human = [m.points for m in movements]
     rng = np.random.default_rng(3)
-    model = model or (MODEL_DIR / "mouse.onnx")
+    if model is None:
+        ar = MODEL_DIR / "mouse_ar.onnx"
+        model = ar if ar.exists() else MODEL_DIR / "mouse.onnx"
     meta = model.with_suffix(".json")
     profile = json.loads(meta.read_text()).get("profile", DEFAULT_PROFILE) if meta.exists() else DEFAULT_PROFILE
     rule = [_with_dwell(p, DEFAULT_PROFILE, rng) for p in _rule_paths(movements, hz, 1)]
@@ -350,13 +352,25 @@ def _resample(p: np.ndarray, hz: float = 100.0) -> np.ndarray:
     return np.stack([x, y, t], 1)
 
 
-def evaluate_against(human_moves: list[Movement], model: Path, seed: int = 5) -> dict:
+def evaluate_against(human_moves: list[Movement], model: Path, seed: int = 5, dwell_ms: np.ndarray | None = None) -> dict:
     """Detector AUC of the *motion* vs any set of real movements (e.g. people the model
     never saw). Human and generated paths are resampled identically first, so the
-    recording tool's timing quirks cannot give either side away."""
+    recording tool's timing quirks cannot give either side away.
+
+    Human movements end at the button press, so they contain the still moment before
+    the click; ``dwell_ms`` (samples from *other* people) adds the same to generated
+    paths, as Ghostium does at runtime.
+    """
+    rng = np.random.default_rng(seed)
+
+    def dwell(p: np.ndarray) -> np.ndarray:
+        if dwell_ms is None or not len(dwell_ms):
+            return p
+        return np.vstack([p, [p[-1, 0], p[-1, 1], p[-1, 2] + float(rng.choice(dwell_ms))]])
+
     human = [_resample(m.points) for m in human_moves]
-    rule = [_resample(p) for p in _rule_paths(human_moves, 1000, seed)]
-    learned = [_resample(p) for p in _learned_paths(human_moves, 1000, seed + 1, model, pos_jitter=0.0)]
+    rule = [_resample(dwell(p)) for p in _rule_paths(human_moves, 1000, seed)]
+    learned = [_resample(dwell(p)) for p in _learned_paths(human_moves, 1000, seed + 1, model, pos_jitter=0.0)]
     return {"movements": len(human), "clock_hz": 100,
             "rule_based": discriminate(human, rule), "learned": discriminate(human, learned)}
 
@@ -367,14 +381,19 @@ def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print, pretrain_root
     movements = [m for ev in sessions for m in extract_movements(ev)]
     if len(movements) < 50:
         raise RuntimeError(f"need at least 50 recorded movements, found {len(movements)} (run: ghostium record)")
-    pre, held = None, []
+    held, dwell = [], None
     if pretrain_root is not None:
+        # step-by-step model learned from many people (your recordings set timing/sensor)
+        from .ar import train_ar
         from .boun import load_boun
 
         by_user = load_boun(pretrain_root, per_user_mb=per_user_mb, log=log)
         pre = [m for u, mv in by_user.items() if u not in holdout_users for m in mv]
         held = [m for u in holdout_users for m in by_user.get(u, [])]
-    path = train_generator(movements, epochs=epochs, log=log, pretrain=pre)
+        dwell = np.array([m.points[-1, 2] - m.points[-2, 2] for m in pre])
+        path = train_ar(pre, epochs=12, log=log)
+    else:
+        path = train_generator(movements, epochs=epochs, log=log)
     meta = path.with_suffix(".json")
     info = json.loads(meta.read_text())
     info["profile"] = fit_timing(sessions)
@@ -388,6 +407,6 @@ def train(data_dir: Path = DATA_DIR, epochs: int = 400, log=print, pretrain_root
         rng = np.random.default_rng(0)
         sample = [held[i] for i in rng.permutation(len(held))[:600]]
         log(f"evaluating against {len(sample)} movements from people never seen in training...")
-        res["unseen_people"] = evaluate_against(sample, path)
+        res["unseen_people"] = evaluate_against(sample, path, dwell_ms=dwell)
     (MODEL_DIR / "eval.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     return res

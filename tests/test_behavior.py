@@ -79,3 +79,23 @@ def test_train_export_and_generate(data_dir, tmp_path):
     robot = [np.array([[m.start[0] + (m.end[0] - m.start[0]) * f, m.start[1] + (m.end[1] - m.start[1]) * f, f * 300]
                        for f in np.linspace(0, 1, 30)]) for m in mv]
     assert discriminate(human, robot)["auc"] > 0.95
+
+
+def test_step_model_train_export_generate(data_dir, tmp_path):
+    """The step-by-step model: trains, exports to ONNX, and always lands on the target."""
+    pytest.importorskip("torch")
+    pytest.importorskip("onnxruntime")
+    from ghostium.behavior.ar import build_sequences, train_ar
+    from ghostium.human.learned import LearnedMouse
+
+    mv = [m for ev in load_events(data_dir) for m in extract_movements(ev)]
+    seqs = build_sequences(mv)
+    assert seqs and all(len(f) == len(s) for f, s in seqs)
+    model = train_ar(mv, epochs=2, out=tmp_path / "models", log=lambda *a: None)
+    lm = LearnedMouse(model, seed=0)
+    assert lm.ar is not None
+    for start, end in [((100, 100), (900, 500)), ((600, 400), (590, 380))]:
+        pts = lm.trajectory(start, end, target_width=30, hz=1000)
+        assert pts[-1][:2] == (float(end[0]), float(end[1]))
+        assert all(b[2] >= a[2] for a, b in zip(pts, pts[1:]))
+        assert pts[-1][2] <= 4.6

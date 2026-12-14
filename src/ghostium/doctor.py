@@ -96,7 +96,11 @@ def check_models() -> list[Check]:
         out.append(Check(WARN, "mouse model", "not trained: rule-based mouse movement",
                          "ghostium record, then ghostium train"))
     else:
-        out.append(Check(OK, "mouse model", f"trained; click hold/dwell/jitter profile: {sorted(mouse.profile)}"))
+        if mouse.ar is not None:
+            out.append(Check(OK, "mouse model", f"step-by-step model ({mouse.ar.meta.get('pretrain', 0):,} movements from other people)"))
+        else:
+            out.append(Check(INFO, "mouse model", "whole-path model trained on your recordings only",
+                             "ghostium train --pretrain <Boğaziçi dataset folder>  (much more human)"))
     try:
         from .human.learned_keys import load_default as load_keys
 

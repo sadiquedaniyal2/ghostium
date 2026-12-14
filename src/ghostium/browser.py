@@ -25,7 +25,7 @@ from .proxy import Proxy, ProxyForwarder, ProxyPool
 
 DEFAULT_HOME = Path.home() / ".ghostium"
 # (channel, executable) -> the UA string that browser reports when headed
-_UA_CACHE: dict[tuple, str] = {}
+_UA_CACHE: dict[tuple, str | None] = {}
 
 # Headless Chrome pretends to be an 800x600 monitor. Real desktop screens in CSS pixels,
 # with the scaling Windows/macOS apply (a 1920x1080 laptop at 125% is 1536x864 @1.25).
@@ -33,6 +33,23 @@ HEADLESS_SCREENS = [
     ((1920, 1080, 1.0), 40), ((1536, 864, 1.25), 14), ((1366, 768, 1.0), 10), ((2560, 1440, 1.0), 9),
     ((1280, 720, 1.5), 7), ((1440, 900, 1.0), 6), ((1600, 900, 1.0), 6), ((1920, 1080, 2.0), 4), ((1280, 800, 1.0), 4),
 ]
+
+
+def find_brave() -> str:
+    import os
+    import shutil
+
+    candidates = [
+        os.path.expandvars(r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        shutil.which("brave-browser") or "", shutil.which("brave") or "",
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return c
+    raise FileNotFoundError("Brave not found: install it or pass engine='<path to brave executable>'")
 
 
 def headless_screen_args(seed: str | None) -> list[str]:
@@ -194,8 +211,9 @@ class Ghostium:
     Args:
         proxy: proxy URL, ``Proxy``, or ``ProxyPool`` (a sticky session per profile is used).
         profile: profile name for a persistent identity (None = throwaway profile).
-        engine: "chrome" (installed Google Chrome, default), "chromium" (bundled),
-            or a path to any Chromium-based stealth build (e.g. Clearcote).
+        engine: "chrome" (installed Google Chrome, default), "msedge", "brave",
+            "chromium" (bundled), or a path to any Chromium-based build (e.g. Clearcote).
+            Firefox-based browsers (Camoufox) are not supported yet.
         headless: headful is strongly preferred; headless is more detectable.
         input: "os" (real OS input, Windows), "cdp", or "auto" (os when headful on Windows).
         coherence: align timezone/locale/geolocation with the proxy's exit IP.
@@ -333,6 +351,8 @@ class Ghostium:
         }
         if self.engine in ("chrome", "msedge"):
             launch["channel"] = self.engine
+        elif self.engine == "brave":
+            launch["executable_path"] = find_brave()
         elif self.engine != "chromium":
             launch["executable_path"] = self.engine  # any Chromium-based stealth build
         if self._forwarder:
@@ -379,7 +399,18 @@ class Ghostium:
             browser = await self._pw.chromium.launch(headless=True, **opts)
             try:
                 page = await browser.new_page()
-                _UA_CACHE[key] = (await page.evaluate("() => navigator.userAgent")).replace("HeadlessChrome/", "Chrome/")
+                ua, brave = await page.evaluate("() => [navigator.userAgent, !!navigator.brave]")
+                if brave:
+                    # Brave drops its client-hint brands whenever a custom UA is set (an empty
+                    # brand list is a worse tell), so headless Brave cannot be fully cleaned.
+                    import logging
+
+                    logging.getLogger("ghostium").warning(
+                        "headless Brave reports 'HeadlessChrome' in its UA; use headless=False "
+                        "(or display='virtual' on Linux) for a clean Brave session")
+                    _UA_CACHE[key] = None
+                else:
+                    _UA_CACHE[key] = ua.replace("HeadlessChrome/", "Chrome/") if "HeadlessChrome/" in ua else None
             finally:
                 await browser.close()
         return _UA_CACHE[key]

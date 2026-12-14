@@ -102,8 +102,22 @@ and about 200k point-and-click movements. Run:
 ghostium train --pretrain path/to/boun-mouse-dynamics-dataset
 ```
 
-Two people are held out, and the model is also tested against them, so it is checked
-for moving like *a* human and not only like you.
+With `--pretrain`, Ghostium trains a **step-by-step model** instead of the whole-path
+one. Every 10 ms a small GRU looks at the last step, the distance left to the target
+and the time elapsed. It then samples the next pixel step from a 12-way mixture, so
+micro-pauses, corrections and overshoots stay in the motion instead of being averaged
+away. The approach follows Graves' handwriting generator. Your recordings still set
+the click timing and the mouse sensor's behavior.
+
+Two people are held out of training, and the model is tested against them, to check
+that it moves like *a* human and not only like you. A detector cross-validated on 22
+motion features gives these AUCs (0.5 = indistinguishable):
+
+| Mouse model | vs unseen people | vs you |
+|---|---|---|
+| Rule-based | 0.997 | 0.992 |
+| Whole-path model, your data only | 1.000 | 0.933 |
+| **Step-by-step model, 19 people** | **0.751** | **0.860** |
 
 Once `~/.ghostium/models/mouse.onnx` exists, every session uses it automatically. It runs
 on the CPU in under a millisecond per movement. Pointer events are emitted at the
