@@ -168,7 +168,7 @@ class GhostPage:
 
     async def _ensure_clear(self) -> None:
         if self._blocked and not self._handling:
-            hit = await self.wait_for_clear()
+            hit = await self.wait_for_clear(appear=0)
             if hit is not None:
                 self._owner._report_challenge(hit)
 
@@ -182,9 +182,13 @@ class GhostPage:
     async def challenge(self) -> challenges.Challenge | None:
         return await challenges.detect(self._page)
 
-    async def wait_for_clear(self, **kw) -> challenges.Challenge | None:
+    async def wait_for_clear(self, *, appear: float = 8.0, **kw) -> challenges.Challenge | None:
         """Wait out / click through / hand off any blocking challenge. Call after a submit
-        if your next step doesn't use ``page.human`` (human actions do this automatically)."""
+        if your next step doesn't use ``page.human`` (human actions do this automatically).
+
+        ``appear``: seconds to keep watching for a challenge that is still loading (a modal
+        that opens, spins, then shows a captcha). Returns as soon as one shows; 0 checks once."""
+        kw["appear"] = appear
         kw.setdefault("on_handoff", self._owner.on_challenge)
         if self._owner.click_checkboxes:
             kw.setdefault("click_checkbox", self.human.click_box)
@@ -214,7 +218,7 @@ class GhostPage:
         else:
             resp = await self._page.goto(url, **kw)
         if handle:
-            hit = await self.wait_for_clear()
+            hit = await self.wait_for_clear(appear=0)
             if hit is not None:
                 self._owner._report_challenge(hit)
         return resp

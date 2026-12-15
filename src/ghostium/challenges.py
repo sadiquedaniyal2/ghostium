@@ -283,8 +283,12 @@ async def wait_for_clear(
     on_handoff: Callable[[Challenge, str], Awaitable[None] | None] | None = None,
     click_checkbox: Callable[[dict], Awaitable[None]] | None = None,
     poll: float = 1.0,
+    appear: float = 0.0,
 ) -> Challenge | None:
     """Wait until no blocking challenge remains.
+
+    0. If none is on the page yet, keep looking for up to ``appear`` seconds: after a
+       submit, a captcha often shows only once a modal has opened and loaded.
 
     1. Give automatic checks (Cloudflare interstitial, Turnstile managed mode)
        ``auto_wait`` seconds to pass on their own. If a checkbox widget is on
@@ -298,6 +302,10 @@ async def wait_for_clear(
     """
     loop = asyncio.get_running_loop()
     first = await blocking(page)
+    appear_end = loop.time() + appear
+    while first is None and loop.time() < appear_end:
+        await asyncio.sleep(min(0.5, poll))
+        first = await blocking(page)
     if first is None:
         return await detect(page)  # report non-blocking widgets (e.g. reCAPTCHA v3) too
     clicked = 0

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>captcha in a modal after submit</title>
+<!-- After the click a modal opens, spins for ~3 s, then loads the widget.
+     Official always-pass TEST key published by hCaptcha for automated testing. -->
+<style>
+body{font:15px sans-serif;margin:40px}
+#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center}
+#box{background:#fff;padding:24px;border-radius:8px;min-width:340px;min-height:120px}
+</style>
+</head>
+<body>
+<h1>Create account</h1>
+<button id="go">Continue</button>
+<div id="modal"><div id="box"><p id="status">Loading...</p><div id="slot"></div></div></div>
+<script>
+document.getElementById('go').addEventListener('click', () => {
+  document.getElementById('modal').style.display = 'flex';
+  setTimeout(() => {
+    document.getElementById('status').textContent = 'Are you human?';
+    document.getElementById('slot').innerHTML = '<div class="h-captcha" data-sitekey="10000000-ffff-ffff-ffff-000000000001"></div>';
+    const s = document.createElement('script');
+    s.src = 'https://js.hcaptcha.com/1/api.js';
+    document.head.appendChild(s);
+  }, 3000);
+});
+</script>
+</body>
+</html>

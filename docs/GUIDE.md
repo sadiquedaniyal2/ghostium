@@ -496,6 +496,10 @@ hit = await page.challenge()                         # what's on the page now (o
 await page.wait_for_clear(human_timeout=600)         # after a submit, if your next step isn't page.human
 ```
 
+After a submit, a captcha often shows only once a modal has opened and loaded.
+`page.wait_for_clear()` keeps watching for one for `appear=8` seconds (returning as soon as it
+shows); raise it for slow sites, or pass `appear=0` to check once.
+
 The best defence is not being challenged: a residential IP, a persistent profile that
 builds history, headed Chrome, and human pacing.
 

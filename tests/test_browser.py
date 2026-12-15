@@ -151,6 +151,22 @@ async def test_real_captcha_checkbox_detected_and_clicked(server, widget):
         assert len(await page.eval_on_selector(f"[name={token_field}]", "e => e.value")) > 20
 
 
+async def test_captcha_that_loads_in_a_modal_after_submit(server):
+    """Click -> modal spins ~3 s -> real hCaptcha (test key) loads: wait_for_clear must wait for it."""
+    from ghostium import Challenge
+    from ghostium.challenges import blocking
+
+    url = server.replace("127.0.0.1", "localhost") + "/captcha-modal.html"
+    async with Ghostium(headless=True, input="cdp", coherence=False, handle_challenges=True) as gb:
+        page = await gb.new_page()
+        await page.goto(url)
+        await page.human.click("#go")
+        assert await blocking(page.raw) is None  # nothing yet: the modal is still loading
+        assert await page.wait_for_clear(appear=15, auto_wait=20, human_timeout=1) == Challenge.HCAPTCHA
+        assert await blocking(page.raw) is None  # checkbox ticked: token present
+        assert len(await page.eval_on_selector("[name=h-captcha-response]", "e => e.value")) > 20
+
+
 async def test_unknown_vendor_checkbox_found_and_clicked(server):
     """No vendor markers: falls back to page text + a generic robot-checkbox search (shadow DOM in an iframe)."""
     from ghostium import Challenge
