@@ -86,7 +86,8 @@ class Human:
         return v[0], v[1]
 
     async def pause(self, lo: float = 0.15, hi: float = 0.6) -> None:
-        await asyncio.sleep(self.rng.uniform(lo, hi))
+        """Reading / deciding time; a faster persona (``speed`` > 1) also decides faster."""
+        await asyncio.sleep(self.rng.uniform(lo, hi) / max(self.persona.speed, 0.5) ** 0.5)
 
     async def _guarded(self, op: Callable[[], Awaitable[Any]]) -> Any:
         """Run ``op`` with the input lock; on user interference, yield and retry."""
@@ -268,8 +269,13 @@ class Human:
                 # overlap only between plain characters, never across Shift changes or the same key
                 if held and (need or shift_down or act.key in NAMED_KEYS or act.key in held
                              or any(k in NAMED_KEYS or needs_shift(k) for k in held)):
+                    # a typist lifts the key in time for the next press, rather than the next
+                    # press waiting out the whole hold ("nn" in "running" at 200 wpm)
+                    gap = self.rng.uniform(0.008, 0.025)
+                    releases[:] = [(min(t, max(t_press - gap, t_last + 0.02)), k) if k != "Shift" else (t, k)
+                                   for t, k in releases]
                     await release(lambda r: r[1] != "Shift")
-                    t_press = max(t_press, loop.time() + self.rng.uniform(0.01, 0.04))
+                    t_press = max(t_press, loop.time() + 0.004)
                 if need:
                     releases[:] = [r for r in releases if r[1] != "Shift"]  # keep Shift down through "NASA"
                     if not shift_down:
