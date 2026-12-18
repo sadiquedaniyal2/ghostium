@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import os
+import sys
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -276,7 +278,8 @@ async def test_network_capture_leaves_no_cdp_marks(server):
 async def test_debugger_extension_works_alongside_and_stays_hidden(server):
     """chrome.debugger attaches next to Ghostium: both can click, the page keeps its size
     (no debugging bar) and cannot tell that a debugger is attached."""
-    async with Ghostium(headless=False, input="cdp", coherence=False, handle_challenges=False,
+    no_display = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
+    async with Ghostium(headless=no_display, input="cdp", coherence=False, handle_challenges=False,
                         extensions=[PAGES / "debugger-extension"]) as gb:
         page = await gb.new_page()
         await page.goto(server + "/cdp-detect.html")
