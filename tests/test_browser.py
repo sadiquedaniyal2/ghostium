@@ -271,3 +271,38 @@ async def test_network_capture_leaves_no_cdp_marks(server):
     # The CDP-only ones (Error.stack serialization, Proxy previews) must stay silent.
     assert not any(k.startswith(("error.stack", "proxy")) for k in hits), hits
     assert len(bodies) == 2 and bodies[0]["source"] == "api"
+
+
+async def test_debugger_extension_works_alongside_and_stays_hidden(server):
+    """chrome.debugger attaches next to Ghostium: both can click, the page keeps its size
+    (no debugging bar) and cannot tell that a debugger is attached."""
+    async with Ghostium(headless=False, input="cdp", coherence=False, handle_challenges=False,
+                        extensions=[PAGES / "debugger-extension"]) as gb:
+        page = await gb.new_page()
+        await page.goto(server + "/cdp-detect.html")
+        await page.evaluate("""() => { const b = document.createElement('button'); b.id = 'b'; b.textContent = 'go';
+            b.style.cssText = 'position:fixed;left:200px;top:200px;width:80px;height:40px';
+            b.onclick = e => { b.dataset.n = +(b.dataset.n || 0) + 1; b.dataset.trusted = e.isTrusted; };
+            document.body.append(b); }""")
+        before = await page.evaluate("() => [innerWidth, innerHeight]")
+        sw = None
+        for _ in range(50):
+            for w in gb.context.service_workers:
+                if w.url.endswith("/sw.js") and await w.evaluate("() => typeof self.attachAndClick === 'function'"):
+                    sw = w
+            if sw:
+                break
+            await asyncio.sleep(0.1)
+        assert sw is not None, "extension did not load"
+        assert await sw.evaluate("() => attachAndClick('cdp-detect', 240, 220, ['Network', 'Page'])") == "ok"
+        await page.human.click("#b")
+        await asyncio.sleep(1.5)
+        assert await page.evaluate("() => ({...document.querySelector('#b').dataset})") == {"n": "2", "trusted": "true"}
+        assert await page.evaluate("() => [innerWidth, innerHeight]") == before
+        hits = await page.evaluate("() => window.__hits", isolated_context=False)
+        assert not any(k.startswith(("error.stack", "proxy")) for k in hits), hits
+
+
+async def test_extension_folder_is_checked(tmp_path):
+    with pytest.raises(ValueError, match="manifest.json"):
+        await Ghostium(headless=True, coherence=False, extensions=[tmp_path]).start()

@@ -571,7 +571,27 @@ ghost = Ghostium.from_config("ghostium.json", headless=True)     # keyword overr
 | `ip_cooldown_minutes` | 0 | Don't reuse recent exit IPs |
 | `cdp_url` | None | Attach to a running browser ([§3.2](#32-cdp_url-attach-to-a-running-browser)) |
 | `extra_args` | [] | Extra Chrome flags |
+| `extensions` | [] | Unpacked extension folders to load ([below](#chrome-extensions)) |
 | `home` | `~/.ghostium` | Where profiles and models live |
+
+### Chrome extensions
+
+```python
+Ghostium(extensions=["path/to/unpacked-extension"])    # the folder with manifest.json
+```
+
+Use this rather than `--load-extension`, which branded Chrome has ignored since version 137.
+Extensions that use `chrome.debugger` work next to Ghostium: Chrome allows several DevTools
+clients per tab. The "started debugging this browser" bar, which shrinks the page by a
+measurable 56px, is hidden.
+
+- "Another debugger is already attached" means the *same extension* attached twice. Track
+  attached tabs, or call `chrome.debugger.detach` first.
+- Attaching itself stayed invisible to our detection page. What the extension does can still be
+  seen: scripts or elements it adds to the page, files it lists in `web_accessible_resources`,
+  and robotic clicks it sends itself (use `page.human` for those).
+- With `cdp_url` the browser is already running, so install the extension there yourself and
+  start it with `--silent-debugger-extension-api`.
 
 **Files.** Everything stays on your machine, under `~/.ghostium` (or `$GHOSTIUM_HOME`):
 `profiles/`, `models/` (your trained behaviour models), `recordings/`, `ip_history.json`.

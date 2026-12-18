@@ -307,6 +307,7 @@ class Ghostium:
     proxy_session_minutes: int | None = None
     ip_cooldown_minutes: float = 0.0
     extra_args: list[str] = field(default_factory=list)
+    extensions: list[str | Path] = field(default_factory=list)
     home: Path = DEFAULT_HOME
     cdp_url: str | None = None
 
@@ -431,6 +432,7 @@ class Ghostium:
             return self
         if self.cdp_url:
             return await self._attach(async_playwright)
+        ext_dirs = self._extension_dirs()  # a bad path fails before anything is started
         if self.profile:
             self._profile = Profile.load_or_create(self.profile, self.home)
             user_data_dir = str(self._profile.user_data_dir)
@@ -466,6 +468,12 @@ class Ghostium:
                                                         "multiple_routes_enabled": False,
                                                         "nonproxied_udp_enabled": False}})
         args = [*self.extra_args]
+        if ext_dirs:
+            # Branded Chrome ignores --load-extension since 137; loading over DevTools needs the
+            # first flag. The second hides the "started debugging this browser" bar that
+            # chrome.debugger shows: it shrinks the page by 56px, which sites can measure.
+            args += [f for f in ("--enable-unsafe-extension-debugging", "--silent-debugger-extension-api")
+                     if f not in args]
         launch: dict[str, Any] = {
             "user_data_dir": user_data_dir,
             "headless": self.headless,
@@ -522,10 +530,34 @@ class Ghostium:
         if self.headless and not any(a.startswith(("--screen-info", "--window-size")) for a in launch["args"]):
             launch["args"] = [*launch["args"], *headless_screen_args(self.profile)]
         self.context = await self._pw.chromium.launch_persistent_context(**launch)
+        if ext_dirs:
+            try:
+                await self._load_extensions(ext_dirs)
+            except BaseException:
+                await self.close()
+                raise
         return self
 
+    def _extension_dirs(self) -> list[Path]:
+        if isinstance(self.extensions, (str, Path)):
+            self.extensions = [self.extensions]
+        dirs = [Path(e).expanduser().resolve() for e in self.extensions]
+        for d in dirs:
+            if not (d / "manifest.json").is_file():
+                raise ValueError(f"not an unpacked extension folder (no manifest.json): {d}")
+        return dirs
+
+    async def _load_extensions(self, dirs: list[Path]) -> None:
+        cdp = await self.context.browser.new_browser_cdp_session()
+        try:
+            for d in dirs:
+                ext = await cdp.send("Extensions.loadUnpacked", {"path": str(d)})
+                log.info("loaded extension %s from %s", ext["id"], d)
+        finally:
+            await cdp.detach()
+
     async def _attach(self, async_playwright) -> Ghostium:
-        ignored = [n for n in ("proxy", "profile", "timezone", "locale", "proxy_country", "display")
+        ignored = [n for n in ("proxy", "profile", "timezone", "locale", "proxy_country", "display", "extensions")
                    if getattr(self, n)]
         if ignored:
             log.warning("cdp_url: the running browser keeps its own settings; ignoring %s", ", ".join(ignored))

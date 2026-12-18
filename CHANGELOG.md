@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `Ghostium(extensions=[folder])` loads unpacked extensions in branded Chrome (which ignores `--load-extension`). Extensions using `chrome.debugger` work alongside Ghostium, without the debugging bar that shrinks the page.
 - Fast typing reaches the requested speed: a repeated or Shift-changing key is lifted in time for the next press instead of the next press waiting out the whole hold (at 200 wpm that lost up to 250 ms per double letter). `Persona(wpm=250, speed=2.5)` now types ~230 wpm.
 - `persona.speed` also shortens reading/deciding pauses (dropdowns ~1.5 s instead of ~2.4 s at speed 2).
 - `page.wait_for_clear()` keeps watching for up to `appear=8` s for a captcha that is still loading (a modal that opens, spins, then shows hCaptcha), instead of returning at once.
